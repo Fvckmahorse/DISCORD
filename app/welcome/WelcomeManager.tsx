@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import CustomSelect from "@/components/CustomSelect";
 
 export default function WelcomeManager({ guilds }: { guilds: { id: string; name: string }[] }) {
   const [guildId, setGuildId] = useState("");
@@ -40,22 +41,25 @@ export default function WelcomeManager({ guilds }: { guilds: { id: string; name:
     finally { setBusy(false); }
   }
 
+  const guildOptions = [
+    { value: "", label: "— escolha um servidor —" },
+    ...guilds.map(g => ({ value: g.id, label: g.name })),
+  ];
+  const channelOptions = [
+    { value: "", label: "— nenhum (desativado, não envia) —" },
+    ...channels.map(c => ({ value: c.id, label: `#${c.name}` })),
+  ];
+
   return (
     <div>
       <div className="creator" style={{ marginTop: 0 }}>
         <label>Servidor</label>
-        <select value={guildId} onChange={e => pickGuild(e.target.value)}>
-          <option value="">— escolha um servidor —</option>
-          {guilds.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
-        </select>
+        <CustomSelect value={guildId} onChange={pickGuild} options={guildOptions} placeholder="— escolha um servidor —" />
 
         {guildId && (
           <>
             <label>Canal das boas-vindas {loading && "(carregando…)"}</label>
-            <select value={channelId} onChange={e => setChannelId(e.target.value)}>
-              <option value="">— nenhum (desativado, não envia) —</option>
-              {channels.map(c => <option key={c.id} value={c.id}>#{c.name}</option>)}
-            </select>
+            <CustomSelect value={channelId} onChange={setChannelId} options={channelOptions} placeholder="— nenhum —" />
             <div className="faint" style={{ fontSize: 11, marginTop: 4 }}>Sem canal escolhido = o bot NÃO envia boas-vindas nesse servidor.</div>
 
             <label>Título do embed</label>

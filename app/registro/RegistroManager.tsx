@@ -1,11 +1,17 @@
 "use client";
 import { useState } from "react";
+import CustomSelect from "@/components/CustomSelect";
 
 type Opt = { id: string; label: string; emoji?: string; color?: string; roleId?: string };
 type Cat = { id: string; name: string; mode: "single" | "multiple"; options: Opt[] };
 type Cfg = { channelId?: string; messageId?: string; title: string; description: string; color: string; categories: Cat[] };
 
 const uid = () => Math.random().toString(36).slice(2, 8);
+
+const MODE_OPTIONS = [
+  { value: "single",   label: "Única (troca)" },
+  { value: "multiple", label: "Múltipla (liga/desliga)" },
+];
 
 export default function RegistroManager({ guilds }: { guilds: { id: string; name: string }[] }) {
   const [guildId, setGuildId] = useState("");
@@ -36,12 +42,10 @@ export default function RegistroManager({ guilds }: { guilds: { id: string; name
   const addOpt = (ci: number) => up((c) => c.categories[ci].options.push({ id: uid(), label: "Opção", color: "5865F2" }));
   const delOpt = (ci: number, oi: number) => up((c) => c.categories[ci].options.splice(oi, 1));
 
-  // mover categoria (arrastar)
   const moveCat = (from: number, to: number) => up((c) => {
     if (from === to || to < 0 || to >= c.categories.length) return;
     const [m] = c.categories.splice(from, 1); c.categories.splice(to, 0, m);
   });
-  // mover opção dentro da MESMA categoria (arrastar)
   const moveOpt = (ci: number, from: number, to: number) => up((c) => {
     const opts = c.categories[ci].options;
     if (from === to || to < 0 || to >= opts.length) return;
@@ -60,23 +64,30 @@ export default function RegistroManager({ guilds }: { guilds: { id: string; name
     finally { setBusy(false); }
   }
 
+  const guildOptions = [
+    { value: "", label: "— escolha um servidor —" },
+    ...guilds.map(g => ({ value: g.id, label: g.name })),
+  ];
+  const channelOptions = [
+    { value: "", label: "— escolha um canal —" },
+    ...channels.map(c => ({ value: c.id, label: `#${c.name}` })),
+  ];
+
   return (
     <div className="creator" style={{ marginTop: 0 }}>
       <label>Servidor</label>
-      <select value={guildId} onChange={(e) => pickGuild(e.target.value)}>
-        <option value="">— escolha um servidor —</option>
-        {guilds.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
-      </select>
+      <CustomSelect value={guildId} onChange={pickGuild} options={guildOptions} />
 
       {loading && <div className="faint" style={{ fontSize: 12, marginTop: 8 }}>carregando…</div>}
 
       {cfg && (
         <>
           <label style={{ marginTop: 14 }}>Canal do Registro</label>
-          <select value={cfg.channelId || ""} onChange={(e) => up((c) => (c.channelId = e.target.value))}>
-            <option value="">— escolha um canal —</option>
-            {channels.map((c) => <option key={c.id} value={c.id}>#{c.name}</option>)}
-          </select>
+          <CustomSelect
+            value={cfg.channelId || ""}
+            onChange={(v) => up((c) => (c.channelId = v))}
+            options={channelOptions}
+          />
 
           <div className="row" style={{ gap: 10, marginTop: 12 }}>
             <div style={{ flex: 1 }}>
@@ -113,10 +124,13 @@ export default function RegistroManager({ guilds }: { guilds: { id: string; name
                     style={{ cursor: "grab", padding: "0 6px", color: "var(--faint)", fontSize: 18, userSelect: "none" }}
                   >⋮⋮</span>
                   <input value={cat.name} onChange={(e) => up((c) => (c.categories[ci].name = e.target.value))} placeholder="Nome (ex.: Gênero)" style={{ flex: 1 }} />
-                  <select value={cat.mode} onChange={(e) => up((c) => (c.categories[ci].mode = e.target.value as any))} style={{ width: 160 }}>
-                    <option value="single">Única (troca)</option>
-                    <option value="multiple">Múltipla (liga/desliga)</option>
-                  </select>
+                  <div style={{ width: 180 }}>
+                    <CustomSelect
+                      value={cat.mode}
+                      onChange={(v) => up((c) => (c.categories[ci].mode = v as any))}
+                      options={MODE_OPTIONS}
+                    />
+                  </div>
                   <button className="btn btn-ghost" onClick={() => delCat(ci)} style={{ padding: "6px 10px" }}>excluir</button>
                 </div>
 
@@ -135,10 +149,16 @@ export default function RegistroManager({ guilds }: { guilds: { id: string; name
                     >⋮⋮</span>
                     <input className="reg-emoji" value={o.emoji || ""} onChange={(e) => up((c) => (c.categories[ci].options[oi].emoji = e.target.value))} placeholder="😀" style={{ width: 54 }} />
                     <input className="reg-label" value={o.label} onChange={(e) => up((c) => (c.categories[ci].options[oi].label = e.target.value))} placeholder="Nome da opção" style={{ flex: 1 }} />
-                    <select className="reg-role" value={o.roleId || ""} onChange={(e) => up((c) => (c.categories[ci].options[oi].roleId = e.target.value || undefined))} style={{ width: 160 }}>
-                      <option value="">criar cargo novo</option>
-                      {roles.map((r) => <option key={r.id} value={r.id}>@{r.name}</option>)}
-                    </select>
+                    <div className="reg-role" style={{ width: 160 }}>
+                      <CustomSelect
+                        value={o.roleId || ""}
+                        onChange={(v) => up((c) => (c.categories[ci].options[oi].roleId = v || undefined))}
+                        options={[
+                          { value: "", label: "criar cargo novo" },
+                          ...roles.map(r => ({ value: r.id, label: `@${r.name}` })),
+                        ]}
+                      />
+                    </div>
                     <input className="reg-color" value={o.color || ""} onChange={(e) => up((c) => (c.categories[ci].options[oi].color = e.target.value.replace("#", "")))} placeholder="cor" style={{ width: 70 }} title="cor do cargo (se for criar novo)" />
                     <button className="btn btn-ghost reg-del" onClick={() => delOpt(ci, oi)} style={{ padding: "6px 9px" }}>×</button>
                   </div>

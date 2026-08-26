@@ -1,11 +1,20 @@
 "use client";
 import { useState, useEffect } from "react";
+import CustomSelect from "@/components/CustomSelect";
 
 const PERMS = [
   { label: "Todos podem usar", value: "" },
   { label: "Só quem tem Gerenciar Mensagens", value: "8192" },
   { label: "Só Administradores", value: "8" },
   { label: "Só quem pode Moderar Membros", value: "1099511627776" },
+];
+
+const TYPES = [
+  { value: "percent", label: "Porcentagem aleatória (@user é X% ...)" },
+  { value: "random",  label: "Frase aleatória (sorteia da lista)" },
+  { value: "fixed",   label: "Texto fixo (sempre igual)" },
+  { value: "action",  label: "Ação/roleplay (@user deu ... em @alvo)" },
+  { value: "image",   label: "Imagem (manda uma foto + texto)" },
 ];
 
 export default function CommandCreator() {
@@ -97,15 +106,9 @@ export default function CommandCreator() {
           <label>Descrição</label>
           <input value={desc} onChange={e => setDesc(e.target.value)} placeholder="Descobre quantos % gostoso alguém é" />
           <label>Tipo de resposta</label>
-          <select value={type} onChange={e => setType(e.target.value)}>
-            <option value="percent">Porcentagem aleatória (@user é X% ...)</option>
-            <option value="random">Frase aleatória (sorteia da lista)</option>
-            <option value="fixed">Texto fixo (sempre igual)</option>
-            <option value="action">Ação/roleplay (@user deu ... em @alvo)</option>
-            <option value="image">Imagem (manda uma foto + texto)</option>
-          </select>
+          <CustomSelect value={type} onChange={setType} options={TYPES} />
           <label>Quem pode usar</label>
-          <select value={perm} onChange={e => setPerm(e.target.value)}>{PERMS.map(p => <option key={p.value} value={p.value}>{p.label}</option>)}</select>
+          <CustomSelect value={perm} onChange={setPerm} options={PERMS} />
           {type === "image" ? (
             <>
               <label>Imagem — anexe um arquivo</label>
