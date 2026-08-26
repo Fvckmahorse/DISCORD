@@ -74,12 +74,6 @@ a { color: inherit; text-decoration: none; }
   100% { transform: translateY(100vh); }
 }
 
-/* Feature card hover: leve flutuação */
-@keyframes float {
-  0%, 100% { transform: translateY(0px); }
-  50%       { transform: translateY(-4px); }
-}
-
 /* Entrada em cascata para feature cards */
 .anim-1 { animation: fadeUp .55s ease both; }
 .anim-2 { animation: fadeUp .55s .1s ease both; }
@@ -336,9 +330,8 @@ h1 { font-size: 30px; letter-spacing: -.02em; margin: 6px 0 10px; }
 }
 .feature:hover {
   border-color: rgba(34,197,94,.4);
-  transform: translateY(-3px);
+  transform: translateY(-4px);
   box-shadow: 0 8px 24px -8px rgba(34,197,94,.2);
-  animation: float 3s ease-in-out infinite;
 }
 .feature .fi {
   width: 38px; height: 38px;
