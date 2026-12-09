@@ -14,6 +14,8 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   providers: [
     Google,
     Discord({
+      // Discord agora envia "iss" no retorno do login (RFC 9207); sem isso o Auth.js recusa.
+      issuer: "https://discord.com",
       authorization:
         "https://discord.com/api/oauth2/authorize?scope=identify+guilds",
     }),
