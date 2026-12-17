@@ -4,6 +4,7 @@
 // estimates where the video should be right now and corrects play/pause/seek drift.
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type * as AblyT from "ably";
 import { lerLink, nomeFonte } from "@/lib/watchSources";
 import type { EstadoSala, Mensagem, Membro } from "@/lib/watch";
 import { criarPlayer, type Player, type EventoUsuario } from "../players";
@@ -12,6 +13,22 @@ function idAleatorio() {
   const a = new Uint8Array(12);
   crypto.getRandomValues(a);
   return Array.from(a, (b) => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join("");
+}
+// SDK do Ably vem do CDN oficial (o pacote npm nao compila no Next 14 do lado do navegador)
+let ablyPromise: Promise<any> | null = null;
+function carregarAbly(): Promise<any> {
+  if (ablyPromise) return ablyPromise;
+  ablyPromise = new Promise((resolve, reject) => {
+    const w = window as any;
+    if (w.Ably) return resolve(w.Ably);
+    const sc = document.createElement("script");
+    sc.src = "https://cdn.ably.com/lib/ably.min-2.js";
+    sc.async = true;
+    sc.onload = () => (w.Ably ? resolve(w.Ably) : reject(new Error("ably")));
+    sc.onerror = () => { ablyPromise = null; reject(new Error("ably")); };
+    document.head.appendChild(sc);
+  });
+  return ablyPromise;
 }
 function lerLocal(k: string) { try { return localStorage.getItem(k) || ""; } catch { return ""; } }
 function gravarLocal(k: string, v: string) { try { localStorage.setItem(k, v); } catch {} }
@@ -27,6 +44,7 @@ function juntar(atual: Mensagem[], novas: Mensagem[]) {
   if (!add.length) return atual;
   return [...atual, ...add].sort((a, b) => a.s - b.s).slice(-150);
 }
+
 const chaveFonte = (st: EstadoSala | null) => (st?.fonte ? `${st.fonte.tipo}:${"id" in st.fonte ? st.fonte.id : st.fonte.url}` : "");
 
 export default function WatchRoom({ sala }: { sala: string }) {
@@ -61,6 +79,15 @@ export default function WatchRoom({ sala }: { sala: string }) {
   const emitTimer = useRef<any>(null);
   const contador = useRef(0);
   const ultimoSeek = useRef(0);
+  // tempo real (Ably): avisa os outros na hora; o servidor (Upstash) guarda o estado pra quem entra depois
+  const canal = useRef<AblyT.RealtimeChannel | null>(null);
+  const aoVivo = useRef(false);
+  const [modoAoVivo, setModoAoVivo] = useState(false);
+  const publicar = (nome: string, dado: any) => {
+    if (!aoVivo.current || !canal.current) return false;
+    canal.current.publish(nome, dado).catch(() => {});
+    return true;
+  };
 
   useEffect(() => {
     // um id por aba (duas abas no mesmo navegador contam como duas pessoas)
@@ -97,8 +124,8 @@ export default function WatchRoom({ sala }: { sala: string }) {
     const d = p.tempo() - alvo;
     setDrift(d);
     // depois de pular, espera o player assentar antes de corrigir de novo (evita ficar pulando sem parar)
-    const podePular = Date.now() - ultimoSeek.current > (forcar ? 1500 : 4000);
-    const pular = (t: number) => { if (!podePular) return; ultimoSeek.current = Date.now(); suprimir(2000); p.seek(t); };
+    const podePular = Date.now() - ultimoSeek.current > (forcar ? 300 : 4000);
+    const pular = (t: number) => { if (!podePular) return; ultimoSeek.current = Date.now(); suprimir(1200); p.seek(t); };
     if (s.tocando) {
       const limite = p.carregando() ? 4 : forcar ? 0.5 : 1.2;
       if (Math.abs(d) > limite) { pular(alvo); p.taxa(1); }
@@ -121,15 +148,17 @@ export default function WatchRoom({ sala }: { sala: string }) {
       if (!p) return;
       const tocando = p.tocando(), pos = p.tempo();
       const atual = stRef.current;
+      const em = Math.max(Math.round(agoraServidor()), (atual?.ver || 0) + 1);
       if (atual) {
-        const otimista = { ...atual, tocando, pos, em: agoraServidor(), por: meRef.current };
-        stRef.current = otimista; setSt(otimista);
+        const novo: EstadoSala = { ...atual, tocando, pos, em, ver: em, por: meRef.current, porNome: nickRef.current };
+        stRef.current = novo; verAplicada.current = em; setSt(novo);
+        publicar("st", novo); // chega nos outros em ~0,1s
       }
       try {
-        const d = await api({ op: "estado", tocando, pos });
-        stRef.current = d.st; verAplicada.current = d.st.ver; setSt(d.st);
+        const d = await api({ op: "estado", tocando, pos, em });
+        if (d.st.ver >= verAplicada.current) { stRef.current = d.st; verAplicada.current = d.st.ver; setSt(d.st); }
       } catch {}
-    }, 180);
+    }, 40);
   }, [api]);
 
   // (re)create the player whenever the video changes
@@ -151,54 +180,116 @@ export default function WatchRoom({ sala }: { sala: string }) {
     });
   }, [aoUsuario, aplicar]);
 
-  // polling loop
+  // novo estado vindo da sala
+  const receberEstado = useCallback((s: EstadoSala | null) => {
+    if (!s) return;
+    if (s.ver < verAplicada.current) return; // mais antigo que o que ja temos
+    if (s.ver === verAplicada.current) { aplicar(s, false); return; }
+    const mudouFonte = chaveFonte(s) !== fonteCarregada.current;
+    stRef.current = s; setSt(s);
+    if (mudouFonte) montarPlayer(s);
+    if (s.por !== meRef.current || mudouFonte) aplicar(s, true);
+    verAplicada.current = s.ver;
+  }, [aplicar, montarPlayer]);
+
+  const ajustarRelogio = (servidor: number, t0: number, t1: number) => {
+    const rtt = t1 - t0;
+    if (rtt > melhorRtt.current * 1.5) return;
+    melhorRtt.current = Math.min(melhorRtt.current, rtt);
+    const novo = servidor - (t0 + t1) / 2;
+    offset.current = offset.current === 0 ? novo : offset.current * 0.6 + novo * 0.4;
+  };
+
+  // conexão com a sala: tempo real pelo Ably + leitura no servidor (rápida se o tempo real cair)
   useEffect(() => {
     if (!entrou || !me) return;
     let vivo = true;
-    let timer: any;
+    let timer: any, deriva: any;
+    let cliente: AblyT.Realtime | null = null;
+
     const passo = async () => {
       contador.current++;
-      const ping = contador.current % 5 === 1;
+      const ping = !aoVivo.current && contador.current % 5 === 1;
       const t0 = Date.now();
       try {
         const q = new URLSearchParams({ me: meRef.current, nick: nickRef.current, desde: String(seq.current), ping: ping ? "1" : "0" });
         const r = await fetch(`/api/watch/${sala}?${q}`, { cache: "no-store" });
         const d = await r.json();
-        const t1 = Date.now();
         if (!r.ok) throw new Error(d?.erro);
-        setOnline(true);
-        const rtt = t1 - t0;
-        if (rtt <= melhorRtt.current * 1.5) {
-          melhorRtt.current = Math.min(melhorRtt.current, rtt);
-          const novo = d.agora - (t0 + t1) / 2;
-          offset.current = offset.current === 0 ? novo : offset.current * 0.7 + novo * 0.3;
-        }
+        if (!aoVivo.current) setOnline(true);
+        ajustarRelogio(d.agora, t0, Date.now());
         if (d.msgs?.length) setMsgs((m) => juntar(m, d.msgs));
         seq.current = Math.max(seq.current, d.seq || 0);
-        if (d.membros) setMembros(d.membros);
-        const s: EstadoSala | null = d.st;
-        if (s && s.ver !== verAplicada.current) {
-          const mudouFonte = chaveFonte(s) !== fonteCarregada.current;
-          stRef.current = s; setSt(s);
-          if (mudouFonte) montarPlayer(s);
-          if (s.por !== meRef.current || mudouFonte) aplicar(s, true);
-          verAplicada.current = s.ver;
-        } else if (s) {
-          aplicar(s, false);
-        }
+        if (d.membros && !aoVivo.current) setMembros(d.membros);
+        receberEstado(d.st);
       } catch {
-        setOnline(false);
+        if (!aoVivo.current) setOnline(false);
       }
       if (!vivo) return;
       const oculto = typeof document !== "undefined" && document.hidden;
-      const intervalo = oculto ? 3000 : stRef.current?.tocando ? 1000 : 1500;
+      // com o tempo real ligado a leitura e so pra acertar o relogio e conferir
+      const intervalo = aoVivo.current ? 8000 : oculto ? 3000 : stRef.current?.tocando ? 1000 : 1500;
       timer = setTimeout(passo, intervalo);
     };
+
+    const atualizarPresenca = async () => {
+      if (!canal.current) return;
+      try {
+        const lista = await canal.current.presence.get();
+        const vistos = new Map<string, Membro>();
+        for (const p of lista) vistos.set(p.clientId, { id: p.clientId, nick: (p.data as any)?.nick || "Guest", t: Date.now() });
+        setMembros([...vistos.values()]);
+      } catch {}
+    };
+
+    const ligarTempoReal = async () => {
+      try {
+        const teste = await fetch(`/api/watch/${sala}/ably?me=${meRef.current}`, { cache: "no-store" });
+        if (!teste.ok) return; // sem chave configurada: fica so na leitura
+        const Ably = await carregarAbly();
+        if (!vivo) return;
+        const c: AblyT.Realtime = new Ably.Realtime({
+          authUrl: `/api/watch/${sala}/ably`,
+          authParams: { me: meRef.current },
+          clientId: meRef.current,
+          echoMessages: false,
+        });
+        cliente = c;
+        c.connection.on((mud: AblyT.ConnectionStateChange) => {
+          const ok = mud.current === "connected";
+          aoVivo.current = ok; setModoAoVivo(ok);
+          if (ok) setOnline(true);
+          else if (mud.current === "disconnected" || mud.current === "suspended") {
+            // caiu: volta a ler rapido ate reconectar
+            clearTimeout(timer); passo();
+          }
+        });
+        const ch = c.channels.get(`watch:${sala}`);
+        canal.current = ch;
+        await ch.subscribe("st", (m: AblyT.Message) => receberEstado(m.data as EstadoSala));
+        await ch.subscribe("msg", (m: AblyT.Message) => setMsgs((x) => juntar(x, [m.data as Mensagem])));
+        await ch.presence.subscribe(() => atualizarPresenca());
+        await ch.presence.enter({ nick: nickRef.current });
+        atualizarPresenca();
+      } catch {}
+    };
+
+    api({ op: "entrou" }).then((d) => { if (d?.m) { setMsgs((x) => juntar(x, [d.m])); publicar("msg", d.m); } }).catch(() => {});
     passo();
+    ligarTempoReal();
+    // corrige pequenas diferenças entre os aparelhos o tempo todo
+    deriva = setInterval(() => { if (aoVivo.current) aplicar(stRef.current, false); }, 1000);
+
     const sair = () => navigator.sendBeacon?.(`/api/watch/${sala}`, JSON.stringify({ op: "sair", me: meRef.current, nick: nickRef.current }));
     window.addEventListener("pagehide", sair);
-    return () => { vivo = false; clearTimeout(timer); window.removeEventListener("pagehide", sair); };
-  }, [entrou, me, sala, aplicar, montarPlayer]);
+    return () => {
+      vivo = false; clearTimeout(timer); clearInterval(deriva);
+      window.removeEventListener("pagehide", sair);
+      try { canal.current?.presence.leave(); } catch {}
+      try { cliente?.close(); } catch {}
+      canal.current = null; aoVivo.current = false;
+    };
+  }, [entrou, me, sala, aplicar, receberEstado, api]);
 
   useEffect(() => () => { player.current?.destruir(); }, []);
   useEffect(() => { chatFim.current?.scrollIntoView({ block: "end" }); }, [msgs, aba]);
@@ -208,7 +299,6 @@ export default function WatchRoom({ sala }: { sala: string }) {
     if (!n) return;
     setNick(n); nickRef.current = n; gravarLocal("zw_nick", n);
     setEntrou(true);
-    try { await api({ op: "entrou" }); } catch {}
   };
 
   const trocarVideo = async (e: React.FormEvent) => {
@@ -218,6 +308,8 @@ export default function WatchRoom({ sala }: { sala: string }) {
     try {
       const d = await api({ op: "fonte", link });
       setLink("");
+      publicar("st", d.st);
+      if (d.m) { setMsgs((x) => juntar(x, [d.m])); publicar("msg", d.m); }
       stRef.current = d.st; verAplicada.current = d.st.ver; setSt(d.st);
       montarPlayer(d.st);
     } catch (err: any) { setErroLink(err.message); }
@@ -230,7 +322,7 @@ export default function WatchRoom({ sala }: { sala: string }) {
     setTxt("");
     try {
       const d = await api({ op: "chat", txt: t });
-      if (d.m) setMsgs((m) => juntar(m, [d.m]));
+      if (d.m) { setMsgs((m) => juntar(m, [d.m])); publicar("msg", d.m); }
     } catch {}
   };
 
@@ -273,7 +365,10 @@ export default function WatchRoom({ sala }: { sala: string }) {
 
           <div className="zw-status">
             <span>{st?.fonte ? <>Playing from <b>{nomeFonte(st.fonte)}</b>{st.porNome ? <> · last action by {st.porNome}</> : null}</> : "Nothing playing yet"}</span>
-            {syncTxt && <span className={`zw-sync ${syncTxt === "in sync" ? "ok" : ""}`}>{syncTxt}</span>}
+            <span className="row" style={{ gap: 6 }}>
+              {modoAoVivo && <span className="zw-sync ok" title="Real-time sync">⚡ live</span>}
+              {syncTxt && <span className={`zw-sync ${syncTxt === "in sync" ? "ok" : ""}`}>{syncTxt}</span>}
+            </span>
           </div>
           {aviso && <div className="note zw-aviso">⚠️ {aviso}</div>}
 
