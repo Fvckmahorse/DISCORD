@@ -50,6 +50,18 @@ export async function POST(req: NextRequest, { params }: { params: { sala: strin
       const m = await enviarMensagem(sala, me, nick, `${nick} put on a new video`, true);
       return NextResponse.json({ agora: Date.now(), st, m }, { headers: semCache });
     }
+    if (b.op === "fonteLocal") {
+      const nome = limpar(b.nome, 120) || "video";
+      const dur = Number(b.dur);
+      const fonte = {
+        tipo: "local" as const, nome, host: me, hostNome: nick,
+        dur: Number.isFinite(dur) && dur > 0 ? Math.round(dur * 10) / 10 : undefined,
+        url: `local:${me}:${Date.now()}`,
+      };
+      const st = await salvarEstado(sala, me, nick, { fonte, tocando: false, pos: 0 });
+      const m = await enviarMensagem(sala, me, nick, `${nick} is sharing a file from their computer`, true);
+      return NextResponse.json({ agora: Date.now(), st, m }, { headers: semCache });
+    }
     if (b.op === "chat") {
       const txt = limpar(b.txt, 300);
       if (!txt) return erro("Empty message");
