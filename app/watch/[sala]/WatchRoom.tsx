@@ -14,17 +14,17 @@ function idAleatorio() {
   crypto.getRandomValues(a);
   return Array.from(a, (b) => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join("");
 }
-// SDK do Ably vem do CDN oficial (o pacote npm nao compila no Next 14 do lado do navegador)
+// SDK de dispositivo do Ably (o antigo e recusado nas contas novas: erro 40168), carregado do CDN
 let ablyPromise: Promise<any> | null = null;
 function carregarAbly(): Promise<any> {
   if (ablyPromise) return ablyPromise;
   ablyPromise = new Promise((resolve, reject) => {
     const w = window as any;
-    if (w.Ably) return resolve(w.Ably);
+    if (w.AblyPubSub) return resolve(w.AblyPubSub);
     const sc = document.createElement("script");
-    sc.src = "https://cdn.ably.com/lib/ably.min-2.js";
+    sc.src = "https://cdn.jsdelivr.net/npm/@ably/pubsub-device@3.4.0/dist/cdn/ably.min.js";
     sc.async = true;
-    sc.onload = () => (w.Ably ? resolve(w.Ably) : reject(new Error("ably")));
+    sc.onload = () => (w.AblyPubSub ? resolve(w.AblyPubSub) : reject(new Error("ably")));
     sc.onerror = () => { ablyPromise = null; reject(new Error("ably")); };
     document.head.appendChild(sc);
   });
@@ -248,8 +248,8 @@ export default function WatchRoom({ sala }: { sala: string }) {
         if (!teste.ok) return; // sem chave configurada: fica so na leitura
         const Ably = await carregarAbly();
         if (!vivo) return;
-        const c: AblyT.Realtime = new Ably.Realtime({
-          authUrl: `/api/watch/${sala}/ably`,
+        const c: AblyT.Realtime = Ably.createClient({
+          authUrl: `${location.origin}/api/watch/${sala}/ably`,
           authParams: { me: meRef.current },
           clientId: meRef.current,
           echoMessages: false,
