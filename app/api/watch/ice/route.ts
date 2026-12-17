@@ -7,12 +7,33 @@ export const dynamic = "force-dynamic";
 //   WATCH_TURN_URLS="turn:a.example.com:3478,turns:a.example.com:5349"  WATCH_TURN_USER  WATCH_TURN_PASS
 //   ou METERED_TURN_APP + METERED_TURN_KEY (plano gratis da metered.ca)
 export async function GET() {
+  const temTurn = !!(process.env.CF_TURN_KEY_ID || process.env.WATCH_TURN_URLS || process.env.METERED_TURN_APP);
   const servers: any[] = [
     { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
     { urls: "stun:stun.cloudflare.com:3478" },
   ];
   const urls = (process.env.WATCH_TURN_URLS || "").split(",").map((s) => s.trim()).filter(Boolean);
   if (urls.length) servers.push({ urls, username: process.env.WATCH_TURN_USER || "", credential: process.env.WATCH_TURN_PASS || "" });
+  // Cloudflare Realtime TURN (1000 GB/mes gratis): CF_TURN_KEY_ID + CF_TURN_KEY_TOKEN
+  const cfId = process.env.CF_TURN_KEY_ID, cfToken = process.env.CF_TURN_KEY_TOKEN;
+  if (cfId && cfToken) {
+    try {
+      const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${cfId}/credentials/generate-ice-servers`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${cfToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ ttl: 86400 }),
+        cache: "no-store",
+      });
+      const d = await r.json();
+      if (Array.isArray(d?.iceServers)) {
+        // tira as portas 53 (alguns navegadores travam tentando elas)
+        for (const sv of d.iceServers) {
+          const u = (Array.isArray(sv.urls) ? sv.urls : [sv.urls]).filter((x: string) => !/:53(\?|$)/.test(x));
+          if (u.length) servers.push({ ...sv, urls: u });
+        }
+      }
+    } catch {}
+  }
   const app = process.env.METERED_TURN_APP, chave = process.env.METERED_TURN_KEY;
   if (app && chave) {
     try {
@@ -21,5 +42,5 @@ export async function GET() {
       if (Array.isArray(lista)) servers.push(...lista);
     } catch {}
   }
-  return NextResponse.json({ iceServers: servers }, { headers: { "Cache-Control": "no-store" } });
+  return NextResponse.json({ iceServers: servers, turn: temTurn }, { headers: { "Cache-Control": "no-store" } });
 }
