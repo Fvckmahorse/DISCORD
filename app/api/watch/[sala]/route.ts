@@ -39,7 +39,7 @@ export async function POST(req: NextRequest, { params }: { params: { sala: strin
   const nick = limpar(b?.nick, 24) || "Guest";
   try {
     if (b.op === "estado") {
-      const st = await salvarEstado(sala, me, nick, { tocando: !!b.tocando, pos: Number(b.pos) || 0 });
+      const st = await salvarEstado(sala, me, nick, { tocando: !!b.tocando, pos: Number(b.pos) || 0, em: Number(b.em) });
       return NextResponse.json({ agora: Date.now(), st }, { headers: semCache });
     }
     if (b.op === "fonte") {
@@ -47,8 +47,8 @@ export async function POST(req: NextRequest, { params }: { params: { sala: strin
       if (!fonte) return erro("Link not recognized. Use YouTube, Google Drive or a direct video link (.mp4, .webm, .m3u8).");
       const titulo = limpar(b.titulo, 120) || undefined;
       const st = await salvarEstado(sala, me, nick, { fonte: { ...fonte, titulo }, tocando: false, pos: 0 });
-      await enviarMensagem(sala, me, nick, `${nick} put on a new video`, true);
-      return NextResponse.json({ agora: Date.now(), st }, { headers: semCache });
+      const m = await enviarMensagem(sala, me, nick, `${nick} put on a new video`, true);
+      return NextResponse.json({ agora: Date.now(), st, m }, { headers: semCache });
     }
     if (b.op === "chat") {
       const txt = limpar(b.txt, 300);
@@ -57,8 +57,8 @@ export async function POST(req: NextRequest, { params }: { params: { sala: strin
       return NextResponse.json({ ok: true, m }, { headers: semCache });
     }
     if (b.op === "entrou") {
-      await enviarMensagem(sala, me, nick, `${nick} joined the room`, true);
-      return NextResponse.json({ ok: true }, { headers: semCache });
+      const m = await enviarMensagem(sala, me, nick, `${nick} joined the room`, true);
+      return NextResponse.json({ ok: true, m }, { headers: semCache });
     }
     if (b.op === "sair") {
       await sairDaSala(sala, me);

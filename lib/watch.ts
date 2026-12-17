@@ -84,16 +84,22 @@ export async function salvarEstado(
   sala: string,
   me: string,
   nick: string,
-  mudanca: { fonte?: EstadoSala["fonte"]; tocando: boolean; pos: number },
+  mudanca: { fonte?: EstadoSala["fonte"]; tocando: boolean; pos: number; em?: number },
 ): Promise<EstadoSala> {
   const [atual] = await pipeline([["GET", k(sala, "st")]]);
   const velho: EstadoSala | null = atual ? JSON.parse(atual) : null;
+  // "em" (e "ver") = momento da acao no relogio do servidor. O aparelho manda o dele (ja acertado
+  // com o servidor) pra ordem ficar igual a do tempo real; se vier muito fora, usa a hora daqui.
+  const agora = Date.now();
+  let em = Number(mudanca.em);
+  if (!Number.isFinite(em) || Math.abs(em - agora) > 15000) em = agora;
+  em = Math.max(em, (velho?.ver || 0) + 1);
   const novo: EstadoSala = {
     fonte: mudanca.fonte !== undefined ? mudanca.fonte : velho?.fonte ?? null,
     tocando: !!mudanca.tocando,
     pos: Math.max(0, Number(mudanca.pos) || 0),
-    em: Date.now(),
-    ver: (velho?.ver || 0) + 1,
+    em,
+    ver: em,
     por: me,
     porNome: nick,
   };

@@ -112,22 +112,36 @@ function criarVideo(o: Opts): Player {
   o.container.appendChild(v);
   let hls: any = null;
   let destruido = false;
+  // comandos que o proprio site mandou: o evento que eles geram nao conta como acao da pessoa
+  const esperando = { play: 0, pause: 0, seek: 0 };
+  const espera = (k: keyof typeof esperando) => {
+    esperando[k]++;
+    setTimeout(() => { if (esperando[k] > 0) esperando[k]--; }, 1500);
+  };
   const p: Player = {
     pronto: false,
     sincronizavel: true,
     tempo: () => v.currentTime || 0,
     tocando: () => !v.paused && !v.ended,
     carregando: () => v.readyState < 3,
-    play: () => { v.play().catch(() => o.aoAviso("Tap the video to allow playback with sound.")); },
-    pause: () => v.pause(),
-    seek: (t) => { try { v.currentTime = Math.max(0, t); } catch {} },
+    play: () => {
+      if (!v.paused) return;
+      espera("play");
+      v.play().catch(() => o.aoAviso("Tap the video to allow playback with sound."));
+    },
+    pause: () => { if (v.paused) return; espera("pause"); v.pause(); },
+    seek: (t) => { espera("seek"); try { v.currentTime = Math.max(0, t); } catch {} },
     taxa: (r) => { if (Math.abs(v.playbackRate - r) > 0.001) v.playbackRate = r; },
     destruir: () => { destruido = true; try { hls?.destroy(); } catch {} v.removeAttribute("src"); v.load(); v.remove(); },
   };
-  const avisar = (ev: EventoUsuario) => () => { if (!o.suprimido()) o.aoUsuario(ev); };
-  v.addEventListener("play", avisar("play"));
-  v.addEventListener("pause", avisar("pause"));
-  v.addEventListener("seeked", avisar("seek"));
+  const avisar = (ev: EventoUsuario, k: keyof typeof esperando) => () => {
+    if (esperando[k] > 0) { esperando[k]--; return; }
+    if (!p.pronto) return;
+    o.aoUsuario(ev);
+  };
+  v.addEventListener("play", avisar("play", "play"));
+  v.addEventListener("pause", avisar("pause", "pause"));
+  v.addEventListener("seeked", avisar("seek", "seek"));
   v.addEventListener("loadedmetadata", () => { if (!p.pronto) { p.pronto = true; o.aoPronto(p); } });
 
   const f = o.fonte;
