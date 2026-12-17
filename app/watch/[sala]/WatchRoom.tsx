@@ -70,6 +70,8 @@ export default function WatchRoom({ sala }: { sala: string }) {
   const [precisaArquivo, setPrecisaArquivo] = useState(false);
   const [semSom, setSemSom] = useState(false);
   const [, setTique] = useState(0);
+  const [arrasto, setArrasto] = useState<number | null>(null);
+  const arrastoTimer = useRef<any>(null);
   const arquivoLocal = useRef<File | null>(null);
   const urlLocal = useRef("");
   const transmissor = useRef<Transmissor | null>(null);
@@ -149,7 +151,9 @@ export default function WatchRoom({ sala }: { sala: string }) {
     } else {
       p.taxa(1);
       if (p.tocando()) { suprimir(); p.pause(); }
-      if (Math.abs(d) > 0.4) pular(alvo);
+      // pausado nada sai do lugar sozinho: so corrige quando chega estado novo da sala
+      // (antes a correcao periodica puxava de volta quem pulava com o video pausado)
+      if (forcar && Math.abs(d) > 0.4) pular(alvo);
     }
   }, []);
 
@@ -175,6 +179,8 @@ export default function WatchRoom({ sala }: { sala: string }) {
     }, 40);
   }, [api]);
 
+  const aoMexer = useCallback(() => { ultimaAcao.current = Date.now(); }, []);
+
   // (re)create the player whenever the video changes
   const montarPlayer = useCallback((s: EstadoSala | null) => {
     const chave = chaveFonte(s);
@@ -199,6 +205,7 @@ export default function WatchRoom({ sala }: { sala: string }) {
           fonte: { tipo: "arquivo", url: urlLocal.current, hls: false },
           suprimido,
           aoUsuario,
+          aoMexer,
           aoAviso: setAviso,
           aoPronto: (p) => {
             if (transmissor.current || !p.elemento) return;
@@ -228,10 +235,11 @@ export default function WatchRoom({ sala }: { sala: string }) {
       fonte: s.fonte,
       suprimido,
       aoUsuario,
+      aoMexer,
       aoAviso: setAviso,
       aoPronto: () => { suprimir(1500); aplicar(stRef.current, true); },
     });
-  }, [aoUsuario, aplicar]);
+  }, [aoUsuario, aoMexer, aplicar]);
 
   // novo estado vindo da sala
   const receberEstado = useCallback((s: EstadoSala | null) => {
@@ -335,7 +343,11 @@ export default function WatchRoom({ sala }: { sala: string }) {
           if (!d || d.para !== meRef.current || !transmissor.current || !v) return;
           if (d.acao === "play") v.play().catch(() => {});
           else if (d.acao === "pause") v.pause();
-          else if (d.acao === "seek" && Number.isFinite(d.t)) v.currentTime = Math.max(0, Number(d.t));
+          else if (d.acao === "seek" && Number.isFinite(d.t)) {
+            const t = Math.max(0, Math.min(Number(d.t), (v.duration || 1e9) - 0.5));
+            if ((v as any).fastSeek && Math.abs(v.currentTime - t) > 30) (v as any).fastSeek(t); else v.currentTime = t;
+          }
+          aoUsuario("seek"); // avisa a sala na hora, sem esperar o evento do player
         });
         await ch.presence.subscribe(() => atualizarPresenca());
         await ch.presence.enter({ nick: nickRef.current });
@@ -505,9 +517,16 @@ export default function WatchRoom({ sala }: { sala: string }) {
             {fl && !souHost && estadoStream === "ao vivo" && (
               <div className="zw-controles">
                 <button onClick={() => comando(st!.tocando ? "pause" : "play")} title={st!.tocando ? "Pause" : "Play"}>{st!.tocando ? "❚❚" : "▶"}</button>
-                <span className="zw-tempo">{fmt(esperado(st!))}</span>
-                <input type="range" min={0} max={Math.max(1, fl.dur || esperado(st!) + 60)} step={1} value={Math.min(esperado(st!), fl.dur || Infinity)}
-                  onChange={(e) => comando("seek", Number(e.target.value))} />
+                <span className="zw-tempo">{fmt(arrasto ?? esperado(st!))}</span>
+                <button onClick={() => comando("seek", Math.max(0, esperado(st!) - 10))} title="Back 10s">−10</button>
+                <button onClick={() => comando("seek", esperado(st!) + 10)} title="Forward 10s">+10</button>
+                <input type="range" min={0} max={Math.max(1, fl.dur || esperado(st!) + 60)} step={1}
+                  value={arrasto ?? Math.min(esperado(st!), fl.dur || Infinity)}
+                  onChange={(e) => {
+                    const t = Number(e.target.value); setArrasto(t);
+                    clearTimeout(arrastoTimer.current);
+                    arrastoTimer.current = setTimeout(() => { comando("seek", t); setTimeout(() => setArrasto(null), 1200); }, 250);
+                  }} />
                 <span className="zw-tempo">{fl.dur ? fmt(fl.dur) : "--:--"}</span>
                 <button onClick={telaCheia} title="Fullscreen">⛶</button>
               </div>

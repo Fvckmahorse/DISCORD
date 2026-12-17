@@ -26,6 +26,7 @@ type Opts = {
   suprimido: () => boolean;
   aoUsuario: (e: EventoUsuario) => void;
   aoPronto: (p: Player) => void;
+  aoMexer?: () => void; // a pessoa comecou a mexer (ex.: arrastando a barra): nao corrigir agora
   aoAviso: (msg: string) => void;
 };
 
@@ -86,15 +87,22 @@ function criarYouTube(o: Opts & { fonte: Extract<FonteVideo, { tipo: "youtube" }
             // so conta como "a pessoa arrastou a barra" com o player estavel (tocando/pausado),
             // longe de qualquer comando do proprio site (senao os dois aparelhos ficam se corrigindo em loop)
             const estavel = (est === 1 || est === 2) && est === ultimoEstado;
-            if (estavel && agora - ultimoComando > 3000 && Math.abs(t - esperado) > 2 && !o.suprimido()) o.aoUsuario("seek");
+            const longeDoSite = agora - ultimoComando > 1500 && !o.suprimido();
+            // pausado o tempo nao anda: qualquer mudanca e a pessoa pulando (inclusive pulos curtos de 5/10s)
+            if (est === 2 && ultimoEstado === 2 && longeDoSite && Math.abs(t - ultimoT) > 0.3) o.aoUsuario("seek");
+            else if (estavel && agora - ultimoComando > 3000 && Math.abs(t - esperado) > 2 && !o.suprimido()) o.aoUsuario("seek");
             ultimoT = t; ultimoQuando = agora; ultimoEstado = est;
           }, 500);
         },
         onStateChange: (e: any) => {
+          const antes = ultimoEstado;
           ultimoEstado = e.data; ultimoT = yt?.getCurrentTime?.() || 0; ultimoQuando = performance.now();
           if (o.suprimido() || performance.now() - ultimoComando < 1500) return;
           if (e.data === 1) o.aoUsuario("play");
-          else if (e.data === 2 || e.data === 0) o.aoUsuario("pause");
+          else if (e.data === 0) o.aoUsuario("pause");
+          // pausado -> carregando -> pausado = a pessoa pulou com o video pausado
+          else if (e.data === 2) o.aoUsuario(antes === 3 ? "seek" : "pause");
+          else if (e.data === 3) o.aoMexer?.();
         },
         onError: () => o.aoAviso("YouTube won't play this video here (the owner may have blocked embedding)."),
       },
@@ -143,6 +151,7 @@ function criarVideo(o: Opts): Player {
   };
   v.addEventListener("play", avisar("play", "play"));
   v.addEventListener("pause", avisar("pause", "pause"));
+  v.addEventListener("seeking", () => { if (esperando.seek === 0 && p.pronto) o.aoMexer?.(); });
   v.addEventListener("seeked", avisar("seek", "seek"));
   v.addEventListener("loadedmetadata", () => { if (!p.pronto) { p.pronto = true; o.aoPronto(p); } });
 
