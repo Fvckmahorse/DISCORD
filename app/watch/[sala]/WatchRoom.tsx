@@ -20,6 +20,13 @@ const fmt = (s: number) => {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
   return (h ? `${h}:${String(m).padStart(2, "0")}` : String(m)) + ":" + String(x).padStart(2, "0");
 };
+// junta mensagens sem repetir (a mesma pode chegar pelo envio e pela leitura ao mesmo tempo)
+function juntar(atual: Mensagem[], novas: Mensagem[]) {
+  const vistos = new Set(atual.map((m) => m.s));
+  const add = novas.filter((m) => !vistos.has(m.s) && (vistos.add(m.s), true));
+  if (!add.length) return atual;
+  return [...atual, ...add].sort((a, b) => a.s - b.s).slice(-150);
+}
 const chaveFonte = (st: EstadoSala | null) => (st?.fonte ? `${st.fonte.tipo}:${"id" in st.fonte ? st.fonte.id : st.fonte.url}` : "");
 
 export default function WatchRoom({ sala }: { sala: string }) {
@@ -53,10 +60,13 @@ export default function WatchRoom({ sala }: { sala: string }) {
   const meRef = useRef(""), nickRef = useRef("");
   const emitTimer = useRef<any>(null);
   const contador = useRef(0);
+  const ultimoSeek = useRef(0);
 
   useEffect(() => {
-    let id = lerLocal("zw_id");
-    if (!/^[a-z0-9]{12}$/.test(id)) { id = idAleatorio(); gravarLocal("zw_id", id); }
+    // um id por aba (duas abas no mesmo navegador contam como duas pessoas)
+    let id = "";
+    try { id = sessionStorage.getItem("zw_id") || ""; } catch {}
+    if (!/^[a-z0-9]{12}$/.test(id)) { id = idAleatorio(); try { sessionStorage.setItem("zw_id", id); } catch {} }
     setMe(id); meRef.current = id;
     const n = lerLocal("zw_nick");
     setNick(n); setNickTmp(n); nickRef.current = n;
@@ -86,16 +96,19 @@ export default function WatchRoom({ sala }: { sala: string }) {
     const alvo = esperado(s);
     const d = p.tempo() - alvo;
     setDrift(d);
+    // depois de pular, espera o player assentar antes de corrigir de novo (evita ficar pulando sem parar)
+    const podePular = Date.now() - ultimoSeek.current > (forcar ? 1500 : 4000);
+    const pular = (t: number) => { if (!podePular) return; ultimoSeek.current = Date.now(); suprimir(2000); p.seek(t); };
     if (s.tocando) {
-      const limite = p.carregando() ? 3 : forcar ? 0.4 : 1.0;
-      if (Math.abs(d) > limite) { suprimir(); p.seek(alvo); p.taxa(1); }
+      const limite = p.carregando() ? 4 : forcar ? 0.5 : 1.2;
+      if (Math.abs(d) > limite) { pular(alvo); p.taxa(1); }
       else if (Math.abs(d) > 0.15) p.taxa(1 - Math.max(-0.08, Math.min(0.08, d * 0.25)));
       else p.taxa(1);
       if (!p.tocando()) { suprimir(); p.play(); }
     } else {
       p.taxa(1);
       if (p.tocando()) { suprimir(); p.pause(); }
-      if (Math.abs(d) > 0.3) { suprimir(); p.seek(alvo); }
+      if (Math.abs(d) > 0.4) pular(alvo);
     }
   }, []);
 
@@ -160,7 +173,7 @@ export default function WatchRoom({ sala }: { sala: string }) {
           const novo = d.agora - (t0 + t1) / 2;
           offset.current = offset.current === 0 ? novo : offset.current * 0.7 + novo * 0.3;
         }
-        if (d.msgs?.length) setMsgs((m) => [...m, ...d.msgs].slice(-150));
+        if (d.msgs?.length) setMsgs((m) => juntar(m, d.msgs));
         seq.current = Math.max(seq.current, d.seq || 0);
         if (d.membros) setMembros(d.membros);
         const s: EstadoSala | null = d.st;
@@ -217,7 +230,7 @@ export default function WatchRoom({ sala }: { sala: string }) {
     setTxt("");
     try {
       const d = await api({ op: "chat", txt: t });
-      if (d.m && d.m.s > seq.current) { setMsgs((m) => [...m, d.m]); seq.current = d.m.s; }
+      if (d.m) setMsgs((m) => juntar(m, [d.m]));
     } catch {}
   };
 
