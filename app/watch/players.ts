@@ -17,6 +17,7 @@ export interface Player {
   seek(t: number): void;
   taxa(r: number): void;
   destruir(): void;
+  elemento?: HTMLVideoElement;
 }
 
 type Opts = {
@@ -108,7 +109,7 @@ function criarVideo(o: Opts): Player {
   v.playsInline = true;
   v.preload = "auto";
   v.setAttribute("playsinline", "");
-  v.crossOrigin = "anonymous";
+  if (!(o.fonte.tipo === "arquivo" && o.fonte.url.startsWith("blob:"))) v.crossOrigin = "anonymous";
   o.container.appendChild(v);
   let hls: any = null;
   let destruido = false;
@@ -133,6 +134,7 @@ function criarVideo(o: Opts): Player {
     seek: (t) => { espera("seek"); try { v.currentTime = Math.max(0, t); } catch {} },
     taxa: (r) => { if (Math.abs(v.playbackRate - r) > 0.001) v.playbackRate = r; },
     destruir: () => { destruido = true; try { hls?.destroy(); } catch {} v.removeAttribute("src"); v.load(); v.remove(); },
+    elemento: v,
   };
   const avisar = (ev: EventoUsuario, k: keyof typeof esperando) => () => {
     if (esperando[k] > 0) { esperando[k]--; return; }
@@ -181,6 +183,28 @@ function criarVideo(o: Opts): Player {
     });
   }
   return p;
+}
+
+/** Quem assiste o arquivo que outra pessoa compartilha: o vídeo chega ao vivo, os controles mandam pedido pra ela. */
+export function criarEspectador(container: HTMLElement, estado: () => { tocando: boolean; tempo: number }): Player {
+  const v = document.createElement("video");
+  v.playsInline = true;
+  v.autoplay = true;
+  v.setAttribute("playsinline", "");
+  container.appendChild(v);
+  return {
+    pronto: true,
+    sincronizavel: false,
+    tempo: () => estado().tempo,
+    tocando: () => estado().tocando,
+    carregando: () => false,
+    play: () => {},
+    pause: () => {},
+    seek: () => {},
+    taxa: () => {},
+    destruir: () => { try { (v.srcObject as MediaStream | null)?.getTracks().forEach((t) => t.stop()); } catch {} v.srcObject = null; v.remove(); },
+    elemento: v,
+  };
 }
 
 export function criarPlayer(o: Opts): Player {

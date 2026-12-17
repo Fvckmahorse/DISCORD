@@ -73,3 +73,19 @@
   .zw-top .btn { padding: 8px 12px; }
   .zw-top .wordmark { font-size: 17px; }
 }
+
+/* Share my file */
+.zw-arquivo { white-space: nowrap; }
+.zw-controles {
+  position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 10px;
+  padding: 10px 12px; background: linear-gradient(transparent, rgba(0,0,0,.85)); z-index: 3;
+  opacity: 0; transition: opacity .2s;
+}
+.zw-player:hover .zw-controles, .zw-player:focus-within .zw-controles { opacity: 1; }
+@media (hover: none) { .zw-controles { opacity: 1; } }
+.zw-controles button { background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.2); color: #fff; border-radius: 8px; padding: 6px 10px; cursor: pointer; font-size: 14px; min-width: 38px; }
+.zw-controles input[type=range] { flex: 1; accent-color: var(--accent); }
+.zw-tempo { font-family: var(--mono); font-size: 12px; color: #ddd; min-width: 44px; text-align: center; }
+.zw-som { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 4; background: var(--accent); color: #000; border: 0; border-radius: 9999px; padding: 8px 16px; font-weight: 700; cursor: pointer; }
+.zw-vazio .btn { margin-top: 6px; }
+@media (max-width: 600px) { .zw-link { flex-wrap: wrap; } .zw-link input { flex: 1 1 100%; } .zw-link .btn { flex: 1; justify-content: center; } }

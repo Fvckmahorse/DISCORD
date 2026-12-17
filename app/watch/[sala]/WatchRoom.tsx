@@ -7,7 +7,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type * as AblyT from "ably";
 import { lerLink, nomeFonte } from "@/lib/watchSources";
 import type { EstadoSala, Mensagem, Membro } from "@/lib/watch";
-import { criarPlayer, type Player, type EventoUsuario } from "../players";
+import { criarPlayer, criarEspectador, type Player, type EventoUsuario } from "../players";
+import { Transmissor, Receptor, type SinalRTC } from "../transmissao";
 
 function idAleatorio() {
   const a = new Uint8Array(12);
@@ -63,6 +64,17 @@ export default function WatchRoom({ sala }: { sala: string }) {
   const [online, setOnline] = useState(true);
   const [aba, setAba] = useState<"chat" | "people">("chat");
   const [drift, setDrift] = useState(0);
+  // "Share my file": quem compartilha (host) transmite; os outros recebem ao vivo
+  const [espectadores, setEspectadores] = useState(0);
+  const [estadoStream, setEstadoStream] = useState<Receptor["estado"] | "">("");
+  const [precisaArquivo, setPrecisaArquivo] = useState(false);
+  const [semSom, setSemSom] = useState(false);
+  const [, setTique] = useState(0);
+  const arquivoLocal = useRef<File | null>(null);
+  const urlLocal = useRef("");
+  const transmissor = useRef<Transmissor | null>(null);
+  const receptor = useRef<Receptor | null>(null);
+  const inputArquivo = useRef<HTMLInputElement>(null);
 
   const caixa = useRef<HTMLDivElement>(null);
   const chatFim = useRef<HTMLDivElement>(null);
@@ -88,6 +100,7 @@ export default function WatchRoom({ sala }: { sala: string }) {
     canal.current.publish(nome, dado).catch(() => {});
     return true;
   };
+  const sinal = (s: Omit<SinalRTC, "de">) => { canal.current?.publish("rtc", { ...s, de: meRef.current }).catch(() => {}); };
 
   useEffect(() => {
     // um id por aba (duas abas no mesmo navegador contam como duas pessoas)
@@ -119,6 +132,7 @@ export default function WatchRoom({ sala }: { sala: string }) {
   const aplicar = useCallback((s: EstadoSala | null, forcar: boolean) => {
     const p = player.current;
     if (!s || !p || !p.pronto || !p.sincronizavel) return;
+    if (s.fonte?.tipo === "local") return; // arquivo compartilhado: quem tem o arquivo manda, os outros veem ao vivo
     if (Date.now() - ultimaAcao.current < 1200 && !forcar) return; // the person is using the controls right now
     const alvo = esperado(s);
     const d = p.tempo() - alvo;
@@ -166,10 +180,49 @@ export default function WatchRoom({ sala }: { sala: string }) {
     const chave = chaveFonte(s);
     if (chave === fonteCarregada.current) return;
     fonteCarregada.current = chave;
+    transmissor.current?.destruir(); transmissor.current = null;
+    receptor.current?.destruir(); receptor.current = null;
     player.current?.destruir(); player.current = null;
-    setAviso("");
+    setAviso(""); setPrecisaArquivo(false); setEstadoStream(""); setEspectadores(0); setSemSom(false);
     if (!s?.fonte || !caixa.current) return;
     suprimir(2500);
+    const f = s.fonte;
+    if (f.tipo === "local") {
+      if (f.host === meRef.current) {
+        // eu compartilho: toco o arquivo daqui e transmito o que estiver tocando
+        const arq = arquivoLocal.current;
+        if (!arq) { setPrecisaArquivo(true); return; }
+        if (urlLocal.current) URL.revokeObjectURL(urlLocal.current);
+        urlLocal.current = URL.createObjectURL(arq);
+        player.current = criarPlayer({
+          container: caixa.current,
+          fonte: { tipo: "arquivo", url: urlLocal.current, hls: false },
+          suprimido,
+          aoUsuario,
+          aoAviso: setAviso,
+          aoPronto: (p) => {
+            if (transmissor.current || !p.elemento) return;
+            try { transmissor.current = new Transmissor(p.elemento, sinal, setEspectadores); }
+            catch (e: any) { setAviso(e.message); }
+          },
+        });
+      } else {
+        // outra pessoa compartilha: recebo o vídeo dela ao vivo
+        player.current = criarEspectador(caixa.current, () => {
+          const a = stRef.current;
+          return { tocando: !!a?.tocando, tempo: a ? esperado(a) : 0 };
+        });
+        const v = player.current.elemento!;
+        v.addEventListener("playing", () => setSemSom(false));
+        const r = new Receptor(f.host, v, sinal, (e) => {
+          setEstadoStream(e);
+          if (e === "ao vivo") v.play().catch(() => { v.muted = true; v.play().catch(() => {}); setSemSom(true); });
+        });
+        receptor.current = r;
+        if (aoVivo.current) r.iniciar();
+      }
+      return;
+    }
     player.current = criarPlayer({
       container: caixa.current,
       fonte: s.fonte,
@@ -258,7 +311,7 @@ export default function WatchRoom({ sala }: { sala: string }) {
         c.connection.on((mud: AblyT.ConnectionStateChange) => {
           const ok = mud.current === "connected";
           aoVivo.current = ok; setModoAoVivo(ok);
-          if (ok) setOnline(true);
+          if (ok) { setOnline(true); if (receptor.current && receptor.current.estado !== "ao vivo") receptor.current.iniciar(); }
           else if (mud.current === "disconnected" || mud.current === "suspended") {
             // caiu: volta a ler rapido ate reconectar
             clearTimeout(timer); passo();
@@ -268,6 +321,22 @@ export default function WatchRoom({ sala }: { sala: string }) {
         canal.current = ch;
         await ch.subscribe("st", (m: AblyT.Message) => receberEstado(m.data as EstadoSala));
         await ch.subscribe("msg", (m: AblyT.Message) => setMsgs((x) => juntar(x, [m.data as Mensagem])));
+        await ch.subscribe("rtc", (m: AblyT.Message) => {
+          const d = m.data as SinalRTC;
+          if (!d || d.para !== meRef.current) return;
+          if (d.tipo === "quer" || d.tipo === "answer") transmissor.current?.receber(d);
+          else if (d.tipo === "offer") receptor.current?.receber(d);
+          else { transmissor.current?.receber(d); receptor.current?.receber(d); }
+        });
+        // pedido de quem assiste (play/pausa/pular) pra quem compartilha o arquivo
+        await ch.subscribe("cmd", (m: AblyT.Message) => {
+          const d = m.data as { para: string; acao: string; t?: number };
+          const v = player.current?.elemento;
+          if (!d || d.para !== meRef.current || !transmissor.current || !v) return;
+          if (d.acao === "play") v.play().catch(() => {});
+          else if (d.acao === "pause") v.pause();
+          else if (d.acao === "seek" && Number.isFinite(d.t)) v.currentTime = Math.max(0, Number(d.t));
+        });
         await ch.presence.subscribe(() => atualizarPresenca());
         await ch.presence.enter({ nick: nickRef.current });
         atualizarPresenca();
@@ -291,7 +360,17 @@ export default function WatchRoom({ sala }: { sala: string }) {
     };
   }, [entrou, me, sala, aplicar, receberEstado, api]);
 
-  useEffect(() => () => { player.current?.destruir(); }, []);
+  useEffect(() => () => {
+    transmissor.current?.destruir(); receptor.current?.destruir(); player.current?.destruir();
+    if (urlLocal.current) URL.revokeObjectURL(urlLocal.current);
+  }, []);
+  // relógio da barra de quem assiste o arquivo compartilhado
+  const assistindoArquivo = st?.fonte?.tipo === "local" && st.fonte.host !== me;
+  useEffect(() => {
+    if (!assistindoArquivo) return;
+    const t = setInterval(() => setTique((x) => x + 1), 500);
+    return () => clearInterval(t);
+  }, [assistindoArquivo]);
   useEffect(() => { chatFim.current?.scrollIntoView({ block: "end" }); }, [msgs, aba]);
 
   const entrar = async () => {
@@ -315,6 +394,49 @@ export default function WatchRoom({ sala }: { sala: string }) {
     } catch (err: any) { setErroLink(err.message); }
   };
 
+  // escolhe um vídeo do computador e começa a transmitir pra sala
+  const escolherArquivo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const arq = e.target.files?.[0];
+    e.target.value = "";
+    if (!arq) return;
+    setErroLink("");
+    if (!aoVivo.current) { setErroLink("Sharing a file needs the live connection (⚡ live). Wait a second and try again."); return; }
+    const v0 = document.createElement("video");
+    if (!(v0 as any).captureStream && !(v0 as any).mozCaptureStream) { setErroLink("Sharing a file works on a computer with Chrome, Edge or Firefox."); return; }
+    // duração do arquivo (pra barra de quem assiste)
+    const url = URL.createObjectURL(arq);
+    const dur = await new Promise<number>((ok) => {
+      v0.preload = "metadata"; v0.src = url;
+      v0.onloadedmetadata = () => ok(v0.duration || 0);
+      v0.onerror = () => ok(-1);
+      setTimeout(() => ok(0), 6000);
+    });
+    URL.revokeObjectURL(url);
+    if (dur < 0) { setErroLink("This browser can't play that file. MP4 (H.264) and WebM work everywhere; some MKV files don't."); return; }
+    const reenvio = st?.fonte?.tipo === "local" && st.fonte.host === meRef.current && precisaArquivo;
+    arquivoLocal.current = arq;
+    if (reenvio) { fonteCarregada.current = ""; montarPlayer(stRef.current); return; }
+    try {
+      const d = await api({ op: "fonteLocal", nome: arq.name, dur });
+      publicar("st", d.st);
+      if (d.m) { setMsgs((x) => juntar(x, [d.m])); publicar("msg", d.m); }
+      stRef.current = d.st; verAplicada.current = d.st.ver; setSt(d.st);
+      montarPlayer(d.st);
+    } catch (err: any) { setErroLink(err.message); }
+  };
+
+  const comando = (acao: "play" | "pause" | "seek", t?: number) => {
+    const f = stRef.current?.fonte;
+    if (f?.tipo !== "local") return;
+    publicar("cmd", { para: f.host, acao, t });
+  };
+  const telaCheia = () => {
+    const v = player.current?.elemento as any;
+    const box = caixa.current?.parentElement as any;
+    if (box?.requestFullscreen) box.requestFullscreen().catch(() => v?.webkitEnterFullscreen?.());
+    else v?.webkitEnterFullscreen?.();
+  };
+
   const mandar = async (e: React.FormEvent) => {
     e.preventDefault();
     const t = txt.trim();
@@ -334,7 +456,9 @@ export default function WatchRoom({ sala }: { sala: string }) {
     try { await navigator.clipboard.writeText(url); setCopiado(true); setTimeout(() => setCopiado(false), 1800); } catch {}
   };
 
-  const syncTxt = !st?.fonte ? "" : !online ? "reconnecting…" : !player.current?.sincronizavel ? "not synced" : Math.abs(drift) < 0.6 ? "in sync" : `syncing (${drift > 0 ? "+" : ""}${drift.toFixed(1)}s)`;
+  const fl = st?.fonte?.tipo === "local" ? st.fonte : null;
+  const souHost = !!fl && fl.host === me;
+  const syncTxt = fl ? (souHost ? (espectadores ? `sharing to ${espectadores}` : "sharing · waiting for viewers") : estadoStream === "ao vivo" ? "streaming" : estadoStream === "sem sinal" ? "reconnecting…" : "connecting…") : !st?.fonte ? "" : !online ? "reconnecting…" : !player.current?.sincronizavel ? "not synced" : Math.abs(drift) < 0.6 ? "in sync" : `syncing (${drift > 0 ? "+" : ""}${drift.toFixed(1)}s)`;
 
   return (
     <main className="zw">
@@ -357,8 +481,35 @@ export default function WatchRoom({ sala }: { sala: string }) {
             {!st?.fonte && (
               <div className="zw-vazio">
                 <div className="zw-vazio-icone">🍿</div>
-                <div>Paste a link below to start watching together</div>
-                <div className="faint" style={{ fontSize: 13 }}>YouTube · Google Drive · direct video links</div>
+                <div>Paste a link below or share a video from your computer</div>
+                <div className="faint" style={{ fontSize: 13 }}>YouTube · Google Drive · video links · your own files</div>
+              </div>
+            )}
+            {fl && souHost && precisaArquivo && (
+              <div className="zw-vazio">
+                <div className="zw-vazio-icone">📁</div>
+                <div>Pick <b>{fl.nome}</b> again to keep sharing it</div>
+                <button className="btn btn-primary" style={{ justifySelf: "center" }} onClick={() => inputArquivo.current?.click()}>Choose file</button>
+              </div>
+            )}
+            {fl && !souHost && estadoStream !== "ao vivo" && (
+              <div className="zw-vazio">
+                <div className="zw-vazio-icone">📡</div>
+                <div>{estadoStream === "sem sinal" ? `Reconnecting to ${fl.hostNome}…` : `Connecting to ${fl.hostNome}'s video…`}</div>
+                <div className="faint" style={{ fontSize: 13 }}>{fl.nome}</div>
+              </div>
+            )}
+            {fl && !souHost && semSom && (
+              <button className="zw-som" onClick={() => { const v = player.current?.elemento; if (v) { v.muted = false; v.play().catch(() => {}); setSemSom(false); } }}>🔇 Tap to turn on the sound</button>
+            )}
+            {fl && !souHost && estadoStream === "ao vivo" && (
+              <div className="zw-controles">
+                <button onClick={() => comando(st!.tocando ? "pause" : "play")} title={st!.tocando ? "Pause" : "Play"}>{st!.tocando ? "❚❚" : "▶"}</button>
+                <span className="zw-tempo">{fmt(esperado(st!))}</span>
+                <input type="range" min={0} max={Math.max(1, fl.dur || esperado(st!) + 60)} step={1} value={Math.min(esperado(st!), fl.dur || Infinity)}
+                  onChange={(e) => comando("seek", Number(e.target.value))} />
+                <span className="zw-tempo">{fl.dur ? fmt(fl.dur) : "--:--"}</span>
+                <button onClick={telaCheia} title="Fullscreen">⛶</button>
               </div>
             )}
           </div>
@@ -375,7 +526,14 @@ export default function WatchRoom({ sala }: { sala: string }) {
           <form className="zw-link" onSubmit={trocarVideo}>
             <input value={link} onChange={(e) => setLink(e.target.value)} placeholder="Paste a YouTube, Google Drive or video link…" inputMode="url" />
             <button className="btn btn-primary" type="submit">Watch</button>
+            <button className="btn btn-ghost zw-arquivo" type="button" onClick={() => inputArquivo.current?.click()} title="Stream a video file from this computer to everyone in the room">📁 Share my file</button>
+            <input ref={inputArquivo} type="file" accept="video/*,.mkv,.mov,.m4v" hidden onChange={escolherArquivo} />
           </form>
+          {souHost && !precisaArquivo && (
+            <div className="faint" style={{ fontSize: 12, marginTop: 6 }}>
+              You're streaming <b>{fl!.nome}</b> from this computer. Keep this tab open — everyone sees what plays here.
+            </div>
+          )}
           {erroLink && <div className="zw-erro">{erroLink}</div>}
           {st?.fonte?.tipo === "drive" && !process.env.NEXT_PUBLIC_GDRIVE_API_KEY && (
             <div className="faint" style={{ fontSize: 12, marginTop: 6 }}>Drive tip: the file must be shared as “Anyone with the link”.</div>

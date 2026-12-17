@@ -4,7 +4,9 @@
 export type FonteVideo =
   | { tipo: "youtube"; id: string; url: string }
   | { tipo: "drive"; id: string; url: string }
-  | { tipo: "arquivo"; url: string; hls: boolean };
+  | { tipo: "arquivo"; url: string; hls: boolean }
+  // arquivo do PC de alguém, transmitido ao vivo pelo navegador dele (url so identifica)
+  | { tipo: "local"; nome: string; host: string; hostNome: string; dur?: number; url: string };
 
 const YT_ID = /^[A-Za-z0-9_-]{11}$/;
 
@@ -54,5 +56,6 @@ export function nomeFonte(f: FonteVideo | null | undefined): string {
   if (!f) return "nothing";
   if (f.tipo === "youtube") return "YouTube";
   if (f.tipo === "drive") return "Google Drive";
+  if (f.tipo === "local") return `${f.hostNome}'s file`;
   return f.hls ? "stream (HLS)" : "video file";
 }
