@@ -1,0 +1,170 @@
+"use client";
+// zoiudowatch — players controláveis (YouTube e <video>) com a mesma interface,
+// pra sincronização tratar os dois do mesmo jeito.
+
+import type { FonteVideo } from "@/lib/watchSources";
+
+export type EventoUsuario = "play" | "pause" | "seek";
+
+export interface Player {
+  pronto: boolean;
+  sincronizavel: boolean;
+  tempo(): number;
+  tocando(): boolean;
+  carregando(): boolean;
+  play(): void;
+  pause(): void;
+  seek(t: number): void;
+  taxa(r: number): void;
+  destruir(): void;
+}
+
+type Opts = {
+  container: HTMLElement;
+  fonte: FonteVideo;
+  suprimido: () => boolean;
+  aoUsuario: (e: EventoUsuario) => void;
+  aoPronto: (p: Player) => void;
+  aoAviso: (msg: string) => void;
+};
+
+let ytPromise: Promise<any> | null = null;
+function carregarYT(): Promise<any> {
+  if (ytPromise) return ytPromise;
+  ytPromise = new Promise((resolve) => {
+    const w = window as any;
+    if (w.YT?.Player) return resolve(w.YT);
+    const anterior = w.onYouTubeIframeAPIReady;
+    w.onYouTubeIframeAPIReady = () => { anterior?.(); resolve(w.YT); };
+    const s = document.createElement("script");
+    s.src = "https://www.youtube.com/iframe_api";
+    document.head.appendChild(s);
+  });
+  return ytPromise;
+}
+
+function criarYouTube(o: Opts & { fonte: Extract<FonteVideo, { tipo: "youtube" }> }): Player {
+  const alvo = document.createElement("div");
+  o.container.appendChild(alvo);
+  let yt: any = null;
+  let destruido = false;
+  let ultimoT = 0, ultimoQuando = performance.now(), ultimoEstado = -1;
+  let timer: any = null;
+  const p: Player = {
+    pronto: false,
+    sincronizavel: true,
+    tempo: () => (yt?.getCurrentTime ? yt.getCurrentTime() || 0 : 0),
+    tocando: () => yt?.getPlayerState?.() === 1 || yt?.getPlayerState?.() === 3,
+    carregando: () => yt?.getPlayerState?.() === 3,
+    play: () => yt?.playVideo?.(),
+    pause: () => yt?.pauseVideo?.(),
+    seek: (t) => { yt?.seekTo?.(Math.max(0, t), true); ultimoT = t; ultimoQuando = performance.now(); },
+    taxa: () => {},
+    destruir: () => { destruido = true; clearInterval(timer); try { yt?.destroy?.(); } catch {} alvo.remove(); },
+  };
+  carregarYT().then((YT) => {
+    if (destruido) return;
+    yt = new YT.Player(alvo, {
+      videoId: o.fonte.id,
+      width: "100%",
+      height: "100%",
+      playerVars: { playsinline: 1, rel: 0, modestbranding: 1, origin: location.origin },
+      events: {
+        onReady: () => {
+          p.pronto = true;
+          o.aoPronto(p);
+          // YouTube não avisa quando a pessoa arrasta a barra: percebe pelo salto no tempo
+          timer = setInterval(() => {
+            if (!yt?.getCurrentTime) return;
+            const t = yt.getCurrentTime() || 0;
+            const est = yt.getPlayerState?.();
+            const agora = performance.now();
+            const esperado = ultimoT + (ultimoEstado === 1 ? (agora - ultimoQuando) / 1000 : 0);
+            if (Math.abs(t - esperado) > 1.6 && !o.suprimido()) o.aoUsuario("seek");
+            ultimoT = t; ultimoQuando = agora; ultimoEstado = est;
+          }, 500);
+        },
+        onStateChange: (e: any) => {
+          ultimoEstado = e.data; ultimoT = yt?.getCurrentTime?.() || 0; ultimoQuando = performance.now();
+          if (o.suprimido()) return;
+          if (e.data === 1) o.aoUsuario("play");
+          else if (e.data === 2 || e.data === 0) o.aoUsuario("pause");
+        },
+        onError: () => o.aoAviso("YouTube won't play this video here (the owner may have blocked embedding)."),
+      },
+    });
+  });
+  return p;
+}
+
+function criarVideo(o: Opts): Player {
+  const v = document.createElement("video");
+  v.controls = true;
+  v.playsInline = true;
+  v.preload = "auto";
+  v.setAttribute("playsinline", "");
+  v.crossOrigin = "anonymous";
+  o.container.appendChild(v);
+  let hls: any = null;
+  let destruido = false;
+  const p: Player = {
+    pronto: false,
+    sincronizavel: true,
+    tempo: () => v.currentTime || 0,
+    tocando: () => !v.paused && !v.ended,
+    carregando: () => v.readyState < 3,
+    play: () => { v.play().catch(() => o.aoAviso("Tap the video to allow playback with sound.")); },
+    pause: () => v.pause(),
+    seek: (t) => { try { v.currentTime = Math.max(0, t); } catch {} },
+    taxa: (r) => { if (Math.abs(v.playbackRate - r) > 0.001) v.playbackRate = r; },
+    destruir: () => { destruido = true; try { hls?.destroy(); } catch {} v.removeAttribute("src"); v.load(); v.remove(); },
+  };
+  const avisar = (ev: EventoUsuario) => () => { if (!o.suprimido()) o.aoUsuario(ev); };
+  v.addEventListener("play", avisar("play"));
+  v.addEventListener("pause", avisar("pause"));
+  v.addEventListener("seeked", avisar("seek"));
+  v.addEventListener("loadedmetadata", () => { if (!p.pronto) { p.pronto = true; o.aoPronto(p); } });
+
+  const f = o.fonte;
+  if (f.tipo === "drive") {
+    const chave = process.env.NEXT_PUBLIC_GDRIVE_API_KEY;
+    v.removeAttribute("crossorigin");
+    v.src = chave
+      ? `https://www.googleapis.com/drive/v3/files/${f.id}?alt=media&key=${chave}`
+      : `https://drive.google.com/uc?export=download&id=${f.id}`;
+    v.addEventListener("error", () => {
+      if (destruido) return;
+      // não deu pra pegar o arquivo direto: mostra o player do próprio Drive (sem sincronizar)
+      v.remove();
+      const ifr = document.createElement("iframe");
+      ifr.src = `https://drive.google.com/file/d/${f.id}/preview`;
+      ifr.allow = "autoplay; fullscreen";
+      ifr.allowFullscreen = true;
+      o.container.appendChild(ifr);
+      p.sincronizavel = false;
+      p.pronto = true;
+      o.aoPronto(p);
+      o.aoAviso("This Drive file opened in Google's own player, which can't be synced. Make sure it is shared as \"Anyone with the link\".");
+    }, { once: true });
+  } else if (f.tipo === "arquivo") {
+    if (f.hls && !v.canPlayType("application/vnd.apple.mpegurl")) {
+      import("hls.js").then(({ default: Hls }) => {
+        if (destruido) return;
+        if (Hls.isSupported()) { hls = new Hls(); hls.loadSource(f.url); hls.attachMedia(v); }
+        else o.aoAviso("This browser can't play .m3u8 streams.");
+      });
+    } else {
+      v.src = f.url;
+    }
+    v.addEventListener("error", () => {
+      if (v.crossOrigin) { v.removeAttribute("crossorigin"); v.load(); return; }
+      o.aoAviso("Couldn't open this video. The link must point straight to the file and allow playback on other sites.");
+    });
+  }
+  return p;
+}
+
+export function criarPlayer(o: Opts): Player {
+  if (o.fonte.tipo === "youtube") return criarYouTube(o as any);
+  return criarVideo(o);
+}

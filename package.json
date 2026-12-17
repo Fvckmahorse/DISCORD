@@ -9,6 +9,7 @@
     "postbuild": "tsx scripts/register.ts || true"
   },
   "dependencies": {
+    "hls.js": "^1.7.5",
     "next": "14.2.35",
     "next-auth": "5.0.0-beta.20",
     "react": "18.3.1",
@@ -18,7 +19,7 @@
   "devDependencies": {
     "@types/node": "20.14.9",
     "@types/react": "18.3.3",
-    "typescript": "5.5.3",
-    "tsx": "^4.19.2"
+    "tsx": "^4.19.2",
+    "typescript": "5.5.3"
   }
 }

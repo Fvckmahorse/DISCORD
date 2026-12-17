@@ -18,6 +18,7 @@ export default async function Home() {
           </div>
         </div>
         <div className="row">
+          <a className="btn btn-ghost" href="/watch">zoiudowatch</a>
           <a className="btn btn-ghost" href="/termos">Termos</a>
           <a className="btn btn-ghost" href="/privacidade">Privacidade</a>
           {logged
