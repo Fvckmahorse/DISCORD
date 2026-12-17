@@ -89,3 +89,6 @@
 .zw-som { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 4; background: var(--accent); color: #000; border: 0; border-radius: 9999px; padding: 8px 16px; font-weight: 700; cursor: pointer; }
 .zw-vazio .btn { margin-top: 6px; }
 @media (max-width: 600px) { .zw-link { flex-wrap: wrap; } .zw-link input { flex: 1 1 100%; } .zw-link .btn { flex: 1; justify-content: center; } }
+.zw-toque { position: absolute; inset: 0 0 56px 0; z-index: 2; cursor: pointer; }
+.zw-player:fullscreen, .zw-player:-webkit-full-screen { width: 100vw; height: 100vh; max-height: none; aspect-ratio: auto; border-radius: 0; background: #000; }
+.zw-player:fullscreen .zw-controles { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
