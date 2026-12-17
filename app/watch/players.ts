@@ -49,16 +49,18 @@ function criarYouTube(o: Opts & { fonte: Extract<FonteVideo, { tipo: "youtube" }
   let yt: any = null;
   let destruido = false;
   let ultimoT = 0, ultimoQuando = performance.now(), ultimoEstado = -1;
+  let ultimoComando = 0; // quando o site mandou play/pause/seek sozinho
   let timer: any = null;
+  const comando = () => { ultimoComando = performance.now(); };
   const p: Player = {
     pronto: false,
     sincronizavel: true,
     tempo: () => (yt?.getCurrentTime ? yt.getCurrentTime() || 0 : 0),
     tocando: () => yt?.getPlayerState?.() === 1 || yt?.getPlayerState?.() === 3,
     carregando: () => yt?.getPlayerState?.() === 3,
-    play: () => yt?.playVideo?.(),
-    pause: () => yt?.pauseVideo?.(),
-    seek: (t) => { yt?.seekTo?.(Math.max(0, t), true); ultimoT = t; ultimoQuando = performance.now(); },
+    play: () => { comando(); yt?.playVideo?.(); },
+    pause: () => { comando(); yt?.pauseVideo?.(); },
+    seek: (t) => { comando(); yt?.seekTo?.(Math.max(0, t), true); ultimoT = t; ultimoQuando = performance.now(); },
     taxa: () => {},
     destruir: () => { destruido = true; clearInterval(timer); try { yt?.destroy?.(); } catch {} alvo.remove(); },
   };
@@ -80,13 +82,16 @@ function criarYouTube(o: Opts & { fonte: Extract<FonteVideo, { tipo: "youtube" }
             const est = yt.getPlayerState?.();
             const agora = performance.now();
             const esperado = ultimoT + (ultimoEstado === 1 ? (agora - ultimoQuando) / 1000 : 0);
-            if (Math.abs(t - esperado) > 1.6 && !o.suprimido()) o.aoUsuario("seek");
+            // so conta como "a pessoa arrastou a barra" com o player estavel (tocando/pausado),
+            // longe de qualquer comando do proprio site (senao os dois aparelhos ficam se corrigindo em loop)
+            const estavel = (est === 1 || est === 2) && est === ultimoEstado;
+            if (estavel && agora - ultimoComando > 3000 && Math.abs(t - esperado) > 2 && !o.suprimido()) o.aoUsuario("seek");
             ultimoT = t; ultimoQuando = agora; ultimoEstado = est;
           }, 500);
         },
         onStateChange: (e: any) => {
           ultimoEstado = e.data; ultimoT = yt?.getCurrentTime?.() || 0; ultimoQuando = performance.now();
-          if (o.suprimido()) return;
+          if (o.suprimido() || performance.now() - ultimoComando < 1500) return;
           if (e.data === 1) o.aoUsuario("play");
           else if (e.data === 2 || e.data === 0) o.aoUsuario("pause");
         },
