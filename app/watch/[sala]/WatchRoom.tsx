@@ -72,6 +72,8 @@ export default function WatchRoom({ sala }: { sala: string }) {
   const [, setTique] = useState(0);
   const [arrasto, setArrasto] = useState<number | null>(null);
   const arrastoTimer = useRef<any>(null);
+  const doSite = useRef(0);        // quando o proprio site deu play na imagem de quem assiste
+  const verMostrada = useRef(0);
   const arquivoLocal = useRef<File | null>(null);
   const urlLocal = useRef("");
   const transmissor = useRef<Transmissor | null>(null);
@@ -221,7 +223,19 @@ export default function WatchRoom({ sala }: { sala: string }) {
         });
         const v = player.current.elemento!;
         v.addEventListener("playing", () => setSemSom(false));
+        // pausar/dar play pelo player do proprio aparelho (tela cheia do celular, teclado, PiP)
+        // vira pedido pra quem compartilha, senao so a imagem local parava e o filme seguia
+        doSite.current = Date.now();
+        v.addEventListener("pause", () => {
+          if (Date.now() - doSite.current < 2500 || receptor.current?.estado !== "ao vivo" || v.ended) return;
+          comando("pause");
+        });
+        v.addEventListener("play", () => {
+          if (Date.now() - doSite.current < 2500 || receptor.current?.estado !== "ao vivo") return;
+          if (!stRef.current?.tocando) comando("play");
+        });
         const r = new Receptor(f.host, v, sinal, (e) => {
+          doSite.current = Date.now();
           setEstadoStream(e);
           if (e === "ao vivo") v.play().catch(() => { v.muted = true; v.play().catch(() => {}); setSemSom(true); });
         });
@@ -380,7 +394,17 @@ export default function WatchRoom({ sala }: { sala: string }) {
   const assistindoArquivo = st?.fonte?.tipo === "local" && st.fonte.host !== me;
   useEffect(() => {
     if (!assistindoArquivo) return;
-    const t = setInterval(() => setTique((x) => x + 1), 500);
+    const t = setInterval(() => {
+      setTique((x) => x + 1);
+      const v = player.current?.elemento;
+      // a sala voltou a tocar: volta a imagem local tambem (ou mostra o quadro novo depois de um pulo)
+      const a = stRef.current;
+      const mudou = a && a.ver !== verMostrada.current;
+      if (a) verMostrada.current = a.ver;
+      if (v && v.paused && v.srcObject && receptor.current?.estado === "ao vivo" && (a?.tocando || mudou)) {
+        doSite.current = Date.now(); v.play().catch(() => {});
+      }
+    }, 500);
     return () => clearInterval(t);
   }, [assistindoArquivo]);
   useEffect(() => { chatFim.current?.scrollIntoView({ block: "end" }); }, [msgs, aba]);
@@ -437,6 +461,20 @@ export default function WatchRoom({ sala }: { sala: string }) {
     } catch (err: any) { setErroLink(err.message); }
   };
 
+  // celular: em tela cheia deita a tela (funciona ate com a rotacao automatica desligada)
+  const deitar = async () => {
+    try { if (matchMedia("(pointer: coarse)").matches) await (screen.orientation as any)?.lock?.("landscape"); } catch {}
+  };
+  useEffect(() => {
+    const mudou = () => {
+      if (document.fullscreenElement || (document as any).webkitFullscreenElement) deitar();
+      else { try { (screen.orientation as any)?.unlock?.(); } catch {} }
+    };
+    document.addEventListener("fullscreenchange", mudou);
+    document.addEventListener("webkitfullscreenchange", mudou);
+    return () => { document.removeEventListener("fullscreenchange", mudou); document.removeEventListener("webkitfullscreenchange", mudou); };
+  }, []);
+
   const comando = (acao: "play" | "pause" | "seek", t?: number) => {
     const f = stRef.current?.fonte;
     if (f?.tipo !== "local") return;
@@ -445,8 +483,10 @@ export default function WatchRoom({ sala }: { sala: string }) {
   const telaCheia = () => {
     const v = player.current?.elemento as any;
     const box = caixa.current?.parentElement as any;
-    if (box?.requestFullscreen) box.requestFullscreen().catch(() => v?.webkitEnterFullscreen?.());
-    else v?.webkitEnterFullscreen?.();
+    if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); return; }
+    const req = box?.requestFullscreen || box?.webkitRequestFullscreen;
+    if (req) Promise.resolve(req.call(box, { navigationUI: "hide" })).then(deitar).catch(() => v?.webkitEnterFullscreen?.());
+    else v?.webkitEnterFullscreen?.(); // iPhone: tela cheia do proprio video (gira sozinha)
   };
 
   const mandar = async (e: React.FormEvent) => {
@@ -513,6 +553,9 @@ export default function WatchRoom({ sala }: { sala: string }) {
             )}
             {fl && !souHost && semSom && (
               <button className="zw-som" onClick={() => { const v = player.current?.elemento; if (v) { v.muted = false; v.play().catch(() => {}); setSemSom(false); } }}>🔇 Tap to turn on the sound</button>
+            )}
+            {fl && !souHost && estadoStream === "ao vivo" && (
+              <div className="zw-toque" onClick={() => comando(st!.tocando ? "pause" : "play")} onDoubleClick={telaCheia} />
             )}
             {fl && !souHost && estadoStream === "ao vivo" && (
               <div className="zw-controles">
