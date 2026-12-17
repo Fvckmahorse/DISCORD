@@ -71,6 +71,7 @@ export default function WatchRoom({ sala }: { sala: string }) {
   const [semSom, setSemSom] = useState(false);
   const [, setTique] = useState(0);
   const [arrasto, setArrasto] = useState<number | null>(null);
+  const [demorando, setDemorando] = useState(false);
   const arrastoTimer = useRef<any>(null);
   const doSite = useRef(0);        // quando o proprio site deu play na imagem de quem assiste
   const verMostrada = useRef(0);
@@ -390,6 +391,12 @@ export default function WatchRoom({ sala }: { sala: string }) {
     transmissor.current?.destruir(); receptor.current?.destruir(); player.current?.destruir();
     if (urlLocal.current) URL.revokeObjectURL(urlLocal.current);
   }, []);
+  useEffect(() => {
+    setDemorando(false);
+    if (!estadoStream || estadoStream === "ao vivo") return;
+    const t = setTimeout(() => setDemorando(true), 20000);
+    return () => clearTimeout(t);
+  }, [estadoStream]);
   // relógio da barra de quem assiste o arquivo compartilhado
   const assistindoArquivo = st?.fonte?.tipo === "local" && st.fonte.host !== me;
   useEffect(() => {
@@ -549,6 +556,7 @@ export default function WatchRoom({ sala }: { sala: string }) {
                 <div className="zw-vazio-icone">📡</div>
                 <div>{estadoStream === "sem sinal" ? `Reconnecting to ${fl.hostNome}…` : `Connecting to ${fl.hostNome}'s video…`}</div>
                 <div className="faint" style={{ fontSize: 13 }}>{fl.nome}</div>
+                {demorando && <div className="faint" style={{ fontSize: 12, maxWidth: 360 }}>Taking long? Some mobile networks block direct connections. Try Wi-Fi, or ask {fl.hostNome} to reload.</div>}
               </div>
             )}
             {fl && !souHost && semSom && (
