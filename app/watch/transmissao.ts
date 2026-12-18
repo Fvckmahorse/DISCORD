@@ -111,6 +111,7 @@ export class Transmissor {
     pc.onicecandidate = (e) => this.enviar({ para: quem, tipo: "ice", cand: e.candidate ? e.candidate.toJSON() : null });
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === "failed" || pc.connectionState === "closed") { if (this.peers.get(quem)?.pc === pc) this.fechar(quem); }
+      if (pc.connectionState === "connected") this.economizarSeRepasse(pc, p.video);
     };
     const oferta = await pc.createOffer();
     await pc.setLocalDescription(oferta);
@@ -132,6 +133,22 @@ export class Transmissor {
       if (!pa.encodings?.length) pa.encodings = [{}];
       pa.encodings[0].maxBitrate = 192_000;
       await audio.setParameters(pa);
+    } catch {}
+  }
+
+  // passando pelo servidor de repasse (TURN) cada GB custa: manda mais leve (~2,2 Mbps, ainda bom em 720p/1080p)
+  private async economizarSeRepasse(pc: RTCPeerConnection, video: RTCRtpSender) {
+    try {
+      const st = await pc.getStats();
+      let par: any = null;
+      st.forEach((r: any) => { if (r.type === "candidate-pair" && r.state === "succeeded" && (r.nominated || r.selected)) par = r; });
+      if (!par) return;
+      const loc: any = st.get(par.localCandidateId), rem: any = st.get(par.remoteCandidateId);
+      if (loc?.candidateType !== "relay" && rem?.candidateType !== "relay") return;
+      const pv = video.getParameters();
+      if (!pv.encodings?.length) pv.encodings = [{}];
+      pv.encodings[0].maxBitrate = 2_200_000;
+      await video.setParameters(pv);
     } catch {}
   }
 
