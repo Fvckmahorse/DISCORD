@@ -72,6 +72,7 @@ export default function WatchRoom({ sala }: { sala: string }) {
   const [, setTique] = useState(0);
   const [arrasto, setArrasto] = useState<number | null>(null);
   const [demorando, setDemorando] = useState(false);
+  const [diag, setDiag] = useState("");
   const arrastoTimer = useRef<any>(null);
   const doSite = useRef(0);        // quando o proprio site deu play na imagem de quem assiste
   const verMostrada = useRef(0);
@@ -240,6 +241,7 @@ export default function WatchRoom({ sala }: { sala: string }) {
           setEstadoStream(e);
           if (e === "ao vivo") v.play().catch(() => { v.muted = true; v.play().catch(() => {}); setSemSom(true); });
         });
+        r.aoDiag = setDiag;
         receptor.current = r;
         if (aoVivo.current) r.iniciar();
       }
@@ -556,6 +558,7 @@ export default function WatchRoom({ sala }: { sala: string }) {
                 <div className="zw-vazio-icone">📡</div>
                 <div>{estadoStream === "sem sinal" ? `Reconnecting to ${fl.hostNome}…` : `Connecting to ${fl.hostNome}'s video…`}</div>
                 <div className="faint" style={{ fontSize: 13 }}>{fl.nome}</div>
+                {diag && <div className="faint" style={{ fontSize: 11, fontFamily: "var(--mono)" }}>{diag}</div>}
                 {demorando && <div className="faint" style={{ fontSize: 12, maxWidth: 360 }}>Taking long? Some mobile networks block direct connections. Try Wi-Fi, or ask {fl.hostNome} to reload.</div>}
               </div>
             )}
