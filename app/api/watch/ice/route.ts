@@ -34,13 +34,17 @@ export async function GET() {
       }
     } catch {}
   }
-  const app = process.env.METERED_TURN_APP, chave = process.env.METERED_TURN_KEY;
+  // aceita o nome do app de qualquer jeito: "meuapp", "meuapp.metered.live", "https://meuapp.metered.live/..."
+  const app = (process.env.METERED_TURN_APP || "").trim().replace(/^https?:\/\//, "").split("/")[0].replace(/\.metered\.live$/, "");
+  const chave = (process.env.METERED_TURN_KEY || "").trim();
+  let metered = "";
   if (app && chave) {
     try {
       const r = await fetch(`https://${app}.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(chave)}`, { cache: "no-store" });
-      const lista = await r.json();
-      if (Array.isArray(lista)) servers.push(...lista);
-    } catch {}
-  }
-  return NextResponse.json({ iceServers: servers, turn: temTurn }, { headers: { "Cache-Control": "no-store" } });
+      const lista = await r.json().catch(() => null);
+      if (Array.isArray(lista) && lista.length) { servers.push(...lista); metered = "ok"; }
+      else metered = `http ${r.status}`;
+    } catch (e: any) { metered = "unreachable"; }
+  } else if (app || chave) metered = app ? "missing key" : "missing app";
+  return NextResponse.json({ iceServers: servers, turn: temTurn, ...(metered ? { metered } : {}) }, { headers: { "Cache-Control": "no-store" } });
 }
