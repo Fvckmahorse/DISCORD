@@ -17,6 +17,9 @@ const ICE_PADRAO: RTCIceServer[] = [
   { urls: "stun:stun.cloudflare.com:3478" },
 ];
 let iceCache: Promise<RTCIceServer[]> | null = null;
+// ?relay=1 na URL: obriga a passar pelo servidor de repasse (pra testar)
+const soRelay = () => { try { return new URLSearchParams(location.search).has("relay"); } catch { return false; } };
+const config = async (): Promise<RTCConfiguration> => ({ iceServers: await servidoresIce(), bundlePolicy: "max-bundle", ...(soRelay() ? { iceTransportPolicy: "relay" as const } : {}) });
 export function servidoresIce(): Promise<RTCIceServer[]> {
   if (!iceCache) {
     iceCache = fetch("/api/watch/ice", { cache: "no-store" })
@@ -94,7 +97,7 @@ export class Transmissor {
 
   private async conectar(quem: string) {
     this.fechar(quem);
-    const pc = new RTCPeerConnection({ iceServers: await servidoresIce(), bundlePolicy: "max-bundle" });
+    const pc = new RTCPeerConnection(await config());
     const { v, a } = this.faixas();
     const tv = pc.addTransceiver(v || "video", { direction: "sendonly", streams: this.stream ? [this.stream] : [] });
     const ta = pc.addTransceiver(a || "audio", { direction: "sendonly", streams: this.stream ? [this.stream] : [] });
@@ -155,6 +158,12 @@ export class Receptor {
   private recebeuOferta = false;
   private morto = false;
   estado: "conectando" | "ao vivo" | "sem sinal" = "conectando";
+  diag = "";
+  private pedidos = 0;
+  private vigia: any = null;
+  private cands = { host: 0, srflx: 0, relay: 0 };
+  aoDiag: (d: string) => void = () => {};
+  private marcar(d: string) { this.diag = d; this.aoDiag(d); }
 
   constructor(
     private host: string,
@@ -170,6 +179,8 @@ export class Receptor {
     this.mudar("conectando");
     const pedir = () => {
       if (this.morto || this.recebeuOferta) return;
+      this.pedidos++;
+      this.marcar(`asking for the video (${this.pedidos})${this.pedidos > 3 ? " · the sharer isn't answering — they may need to reload" : ""}`);
       this.enviar({ para: this.host, tipo: "quer" });
       this.pedido = setTimeout(pedir, 3000);
     };
@@ -183,9 +194,17 @@ export class Receptor {
     if (this.morto || s.de !== this.host) return;
     if (s.tipo === "offer" && s.sdp) {
       this.recebeuOferta = true;
+      this.pedidos = 0;
       clearTimeout(this.pedido);
+      this.cands = { host: 0, srflx: 0, relay: 0 };
+      this.marcar("got an answer · connecting…");
+      // se em 15s nao ligar, comeca de novo (alguns celulares ficam presos em "checking" pra sempre)
+      clearTimeout(this.vigia);
+      this.vigia = setTimeout(() => {
+        if (!this.morto && this.estado !== "ao vivo") { this.marcar("stuck connecting · retrying"); this.iniciar(); }
+      }, 15000);
       try { this.pc?.close(); } catch {}
-      const pc = new RTCPeerConnection({ iceServers: await servidoresIce(), bundlePolicy: "max-bundle" });
+      const pc = new RTCPeerConnection(await config());
       this.pc = pc;
       this.fila = [];
       const ms = new MediaStream();
@@ -196,10 +215,19 @@ export class Receptor {
         if (this.video.srcObject !== ms) this.video.srcObject = ms;
         this.video.play().catch(() => {});
       };
-      pc.onicecandidate = (e) => this.enviar({ para: this.host, tipo: "ice", cand: e.candidate ? e.candidate.toJSON() : null });
+      pc.onicecandidate = (e) => {
+        const tipo = / typ (host|srflx|relay)/.exec(e.candidate?.candidate || "")?.[1] as keyof Receptor["cands"] | undefined;
+        if (tipo) this.cands[tipo]++;
+        this.enviar({ para: this.host, tipo: "ice", cand: e.candidate ? e.candidate.toJSON() : null });
+      };
+      pc.oniceconnectionstatechange = () => {
+        if (this.pc !== pc) return;
+        const c = this.cands;
+        this.marcar(`network: ${pc.iceConnectionState} · paths ${c.host}/${c.srflx}/${c.relay}${c.relay ? "" : " (no relay server)"}`);
+      };
       pc.onconnectionstatechange = () => {
         if (this.pc !== pc) return;
-        if (pc.connectionState === "connected") this.mudar("ao vivo");
+        if (pc.connectionState === "connected") { clearTimeout(this.vigia); this.mudar("ao vivo"); }
         else if (pc.connectionState === "failed") { this.mudar("sem sinal"); setTimeout(() => this.iniciar(), 1500); }
         else if (pc.connectionState === "disconnected") {
           this.mudar("sem sinal");
@@ -225,7 +253,7 @@ export class Receptor {
 
   destruir() {
     this.morto = true;
-    clearTimeout(this.pedido);
+    clearTimeout(this.pedido); clearTimeout(this.vigia);
     if (this.pc) this.enviar({ para: this.host, tipo: "tchau" });
     try { this.pc?.close(); } catch {}
     this.pc = null;
