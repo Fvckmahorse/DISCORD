@@ -73,6 +73,7 @@ export default function WatchRoom({ sala }: { sala: string }) {
   const [arrasto, setArrasto] = useState<number | null>(null);
   const [demorando, setDemorando] = useState(false);
   const [diag, setDiag] = useState("");
+  const [wifiLiberado, setWifiLiberado] = useState(true);
   const arrastoTimer = useRef<any>(null);
   const doSite = useRef(0);        // quando o proprio site deu play na imagem de quem assiste
   const verMostrada = useRef(0);
@@ -484,6 +485,29 @@ export default function WatchRoom({ sala }: { sala: string }) {
     return () => { document.removeEventListener("fullscreenchange", mudou); document.removeEventListener("webkitfullscreenchange", mudou); };
   }, []);
 
+  // Mesmo Wi-Fi: o navegador esconde o endereco do PC na rede de casa (vira um nome ".local" que o celular nao entende)
+  // e o roteador nao deixa o celular voltar pelo endereco de fora. Com a permissao do microfone o navegador mostra o
+  // endereco de verdade e o celular conecta direto pelo Wi-Fi, sem servidor de repasse. Nada e gravado: o mic e fechado na hora.
+  useEffect(() => {
+    if (!st || st.fonte?.tipo !== "local" || st.fonte.host !== me) return;
+    (navigator.permissions as any)?.query?.({ name: "microphone" })
+      .then((r: any) => setWifiLiberado(r.state === "granted"))
+      .catch(() => setWifiLiberado(false));
+  }, [st?.fonte, me]);
+  const liberarWifi = async () => {
+    try {
+      const m = await navigator.mediaDevices.getUserMedia({ audio: true });
+      m.getTracks().forEach((t) => t.stop());
+      setWifiLiberado(true);
+      // recomeca a transmissao: quem assiste reconecta sozinho, agora pelo caminho de casa
+      const v = player.current?.elemento;
+      if (v && transmissor.current) {
+        transmissor.current.destruir();
+        transmissor.current = new Transmissor(v, sinal, setEspectadores);
+      }
+    } catch { setAviso("Microphone permission was blocked. Allow it in the address bar (🔒) and try again."); }
+  };
+
   const comando = (acao: "play" | "pause" | "seek", t?: number) => {
     const f = stRef.current?.fonte;
     if (f?.tipo !== "local") return;
@@ -605,6 +629,12 @@ export default function WatchRoom({ sala }: { sala: string }) {
           {souHost && !precisaArquivo && (
             <div className="faint" style={{ fontSize: 12, marginTop: 6 }}>
               You're streaming <b>{fl!.nome}</b> from this computer. Keep this tab open — everyone sees what plays here.
+            </div>
+          )}
+          {souHost && !precisaArquivo && !wifiLiberado && (
+            <div className="note zw-aviso" style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              <span>📶 Phone on the <b>same Wi-Fi</b> stuck on “connecting”? Your browser hides this computer from devices at home until you allow the microphone. Nothing is recorded — it's closed right away.</span>
+              <button className="btn btn-primary" onClick={liberarWifi}>Allow same Wi-Fi</button>
             </div>
           )}
           {erroLink && <div className="zw-erro">{erroLink}</div>}
