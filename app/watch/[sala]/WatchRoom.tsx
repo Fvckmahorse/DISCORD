@@ -426,8 +426,7 @@ export default function WatchRoom({ sala }: { sala: string }) {
     setEntrou(true);
   };
 
-  const trocarVideo = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const colocarLink = async (link: string) => {
     setErroLink("");
     if (!lerLink(link)) { setErroLink("Link not recognized. Use YouTube, Google Drive or a direct video link (.mp4, .webm, .m3u8)."); return; }
     try {
@@ -439,6 +438,22 @@ export default function WatchRoom({ sala }: { sala: string }) {
       montarPlayer(d.st);
     } catch (err: any) { setErroLink(err.message); }
   };
+  const trocarVideo = (e: React.FormEvent) => { e.preventDefault(); colocarLink(link); };
+
+  // ?play=<link>: o app "Share app" do PC abre a sala ja com o video dele
+  const playFeito = useRef(false);
+  useEffect(() => {
+    if (!entrou || !me || playFeito.current) return;
+    let alvo = "";
+    try { alvo = new URLSearchParams(location.search).get("play") || ""; } catch {}
+    if (!alvo) return;
+    playFeito.current = true;
+    const t = setTimeout(() => {
+      colocarLink(alvo);
+      try { history.replaceState(null, "", location.pathname); } catch {}
+    }, 1200);
+    return () => clearTimeout(t);
+  }, [entrou, me]);
 
   // escolhe um vídeo do computador e começa a transmitir pra sala
   const escolherArquivo = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -631,6 +646,9 @@ export default function WatchRoom({ sala }: { sala: string }) {
               You're streaming <b>{fl!.nome}</b> from this computer. Keep this tab open — everyone sees what plays here.
             </div>
           )}
+          <div className="faint" style={{ fontSize: 12, marginTop: 6 }}>
+            Friends in other houses stuck on “connecting”? Use the <a href="/zoiudowatch-share.bat" download style={{ color: "var(--accent)" }}>Share app for Windows</a>: it gives your file a link that works on any internet, no upload.
+          </div>
           {souHost && !precisaArquivo && !wifiLiberado && (
             <div className="note zw-aviso" style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
               <span>📶 Phone on the <b>same Wi-Fi</b> stuck on “connecting”? Your browser hides this computer from devices at home until you allow the microphone. Nothing is recorded — it's closed right away.</span>
