@@ -51,6 +51,7 @@ export class Transmissor {
   private morto = false;
 
   constructor(private video: HTMLVideoElement, private enviar: Enviar, private aoMudar: (n: number) => void) {
+    servidoresIce();
     const cap = (video as any).captureStream || (video as any).mozCaptureStream;
     if (!cap) throw new Error("This browser can't share a local file (use Chrome, Edge or Firefox on a computer).");
     this.stream = cap.call(video) as MediaStream;
@@ -156,6 +157,7 @@ export class Receptor {
   private fila: RTCIceCandidateInit[] = [];
   private pedido: any = null;
   private recebeuOferta = false;
+  private pronta = false;
   private morto = false;
   estado: "conectando" | "ao vivo" | "sem sinal" = "conectando";
   diag = "";
@@ -170,7 +172,7 @@ export class Receptor {
     private video: HTMLVideoElement,
     private enviar: Enviar,
     private aoEstado: (e: Receptor["estado"]) => void,
-  ) {}
+  ) { servidoresIce(); }
 
   /** pede o vídeo e repete até quem compartilha responder (pode ainda estar conectando no canal) */
   iniciar() {
@@ -195,6 +197,10 @@ export class Receptor {
     if (s.tipo === "offer" && s.sdp) {
       this.recebeuOferta = true;
       this.pedidos = 0;
+      // a partir daqui os candidatos de rede de quem compartilha ficam guardados ate a conexao nova ficar pronta
+      // (antes eles chegavam enquanto a conexao ainda estava sendo criada e eram jogados fora: ficava "connecting" pra sempre)
+      this.pronta = false;
+      this.fila = [];
       clearTimeout(this.pedido);
       this.cands = { host: 0, srflx: 0, relay: 0 };
       this.marcar("got an answer · connecting…");
@@ -204,9 +210,9 @@ export class Receptor {
         if (!this.morto && this.estado !== "ao vivo") { this.marcar("stuck connecting · retrying"); this.iniciar(); }
       }, 15000);
       try { this.pc?.close(); } catch {}
+      this.pc = null;
       const pc = new RTCPeerConnection(await config());
       this.pc = pc;
-      this.fila = [];
       const ms = new MediaStream();
       pc.ontrack = (e) => {
         ms.addTrack(e.track);
@@ -235,13 +241,14 @@ export class Receptor {
         }
       };
       await pc.setRemoteDescription({ type: "offer", sdp: s.sdp });
+      this.pronta = true;
       for (const c of this.fila.splice(0)) await pc.addIceCandidate(c).catch(() => {});
       const resp = await pc.createAnswer();
       await pc.setLocalDescription(resp);
       this.enviar({ para: this.host, tipo: "answer", sdp: pc.localDescription?.sdp });
     } else if (s.tipo === "ice") {
-      if (!s.cand || !this.pc) return;
-      if (this.pc.remoteDescription) await this.pc.addIceCandidate(s.cand).catch(() => {});
+      if (!s.cand) return;
+      if (this.pc && this.pronta) await this.pc.addIceCandidate(s.cand).catch(() => {});
       else this.fila.push(s.cand);
     } else if (s.tipo === "tchau") {
       this.mudar("sem sinal");
